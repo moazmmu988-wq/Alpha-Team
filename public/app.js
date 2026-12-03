@@ -99,7 +99,18 @@ $("#settingsBtn").onclick = () => { buildSettings(); $("#settings").showModal();
 $("#closeSettings").onclick = () => $("#settings").close();
 $("#saveBtn").onclick = async () => { await save(); $("#testOut").innerHTML = '<div class="banner bad">اتحفظ. لسه لازم تختبر الاتصال قبل ما تبدأ.</div>'; };
 $("#testBtn").onclick = test;
-$("#modelsBtn").onclick = async () => { $("#modelsOut").textContent = "بيجيب القائمة من جوجل…"; const m = await api("/api/models"); window.liveModels = [...m.gemini, ...m.openrouter]; const keepOr = $("#orKey").value, keepNew = $("#newKeys").value; buildSettings(); $("#orKey").value = keepOr; $("#newKeys").value = keepNew; $("#modelsOut").textContent = `اتجابت ${m.gemini.length} موديل چيمناي و${m.openrouter.length} من OpenRouter.` + (m.errors.length ? " أخطاء: " + m.errors.join(" | ") : ""); };
+$("#modelsBtn").onclick = async () => {
+  $("#modelsOut").textContent = "بيجيب القائمة من جوجل…";
+  const m = await api("/api/models"); window.liveModels = [...m.gemini, ...m.openrouter];
+  const fixed = m.fixed || []; cfg = { ...cfg, ...(await api("/api/config")) }; tested = false; updateStatus();
+  const keepOr = $("#orKey").value, keepNew = $("#newKeys").value; buildSettings(); $("#orKey").value = keepOr; $("#newKeys").value = keepNew;
+  $("#modelsOut").textContent = `اتجابت ${m.gemini.length} موديل چيمناي و${m.openrouter.length} من OpenRouter.` + (fixed.length ? ` ⚠️ ${fixed.length} وكلاء اتصحح موديلهم (${fixed.map(f => f.name).join("، ")}) لأن الموديل القديم مش موجود عند جوجل.` : " كل موديلات الوكلاء موجودة.") + (m.errors.length ? " أخطاء: " + m.errors.join(" | ") : "");
+};
+$("#applyDefaultBtn").onclick = async () => {
+  cfg = { ...cfg, ...(await api("/api/config", { models: {}, defaultModel: $("#defModel").value })) }; tested = false; updateStatus();
+  const keepOr = $("#orKey").value, keepNew = $("#newKeys").value; buildSettings(); $("#orKey").value = keepOr; $("#newKeys").value = keepNew;
+  $("#modelsOut").textContent = "اتطبق الموديل الافتراضي على كل الوكلاء: " + cfg.defaultModel + ". اضغط حفظ + اختبار.";
+};
 loadCfg();
 // deep links: /#settings opens the settings screen, /#settings-test also runs the connection test
 if (location.hash.startsWith("#settings")) loadCfg().then(() => { buildSettings(); $("#settings").showModal(); if (location.hash === "#settings-test") test(); });

@@ -29,6 +29,7 @@ const mask = k => k.length > 10 ? k.slice(0, 4) + "…" + k.slice(-4) : "••�
 const modelFor = (cfg, id) => cfg.models[id] || cfg.defaultModel;
 const parseSpec = s => { const i = s.indexOf(":"); return i < 0 ? ["gemini", s] : [s.slice(0, i), s.slice(i + 1)]; };
 
+let availableGemini = []; // last live ListModels result (bare model ids)
 class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 
 async function callGemini(key, model, system, history, json = true) {
@@ -90,17 +91,54 @@ function publicCfg(cfg) {
     agents: AGENTS.map(({ id, name, role, emoji, color }) => ({ id, name, role, emoji, color, model: modelFor(cfg, id) }))
   };
 }
-const explain = e => e.status === 0 ? e.message : e.status === 401 || e.status === 403 || (e.status === 400 && /api key/i.test(e.message)) ? `مفتاح مرفوض (${e.status === 400 ? 400 : e.status}): ${e.message}` : e.status === 429 ? `الكوتا خلصت (429): ${e.message}` : e.status === 404 ? `الموديل مش موجود (404): ${e.message}` : `خطأ ${e.status || ""}: ${e.message}`;
+async function fetchGeminiList(cfg) {
+  const errors = [];
+  for (const k of cfg.geminiKeys) {
+    try {
+      const r = await fetch(`${GEMINI_BASE}/v1beta/models?pageSize=200`, { headers: { "x-goog-api-key": k } });
+      const j = await r.json();
+      if (!r.ok) throw new ApiError(r.status, j.error?.message || r.statusText);
+      const list = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes("generateContent") && /^models\/gemini-/.test(m.name) && !/tts|image|live|audio|embed|transcribe|omni|computer-use/.test(m.name)).map(m => m.name.replace("models/", ""));
+      if (list.length) availableGemini = list;
+      return { list, errors };
+    } catch (e) { errors.push("Gemini: " + explain(e)); }
+  }
+  return { list: [], errors };
+}
+const PREFERRED = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3-flash-preview", "gemini-4-hydrogen"];
+// Replace any agent/default Gemini model that Google's live list does not contain.
+function fixModels(cfg, list) {
+  const fixed = []; const has = m => list.includes(m);
+  let def = parseSpec(cfg.defaultModel);
+  if (def[0] === "gemini" && !has(def[1])) { const pick = PREFERRED.find(has) || list[0]; if (pick) { cfg.defaultModel = "gemini:" + pick; } }
+  const dm = parseSpec(cfg.defaultModel);
+  for (const a of AGENTS) {
+    const spec = cfg.models[a.id]; if (!spec) { continue; }
+    const [p, m] = parseSpec(spec);
+    if (p === "gemini" && !has(m)) { cfg.models[a.id] = cfg.defaultModel; fixed.push({ id: a.id, name: a.name, from: spec }); }
+  }
+  // agents with no explicit model follow the default; if default is gemini and missing we already replaced it
+  return fixed;
+}
+const explainBase = e => e.status === 0 ? e.message : e.status === 401 || e.status === 403 || (e.status === 400 && /api key/i.test(e.message)) ? `مفتاح مرفوض (${e.status === 400 ? 400 : e.status}): ${e.message}` : e.status === 429 ? `الكوتا خلصت (429): ${e.message}` : e.status === 404 ? `الموديل مش موجود (404): ${e.message}` : `خطأ ${e.status || ""}: ${e.message}`;
+
+const explain = e => {
+  let m = explainBase(e);
+  if (e.status === 404 && availableGemini.length) m += ` | موديلات متاحة عندك: ${availableGemini.slice(0, 5).join("، ")}`;
+  return m;
+};
 
 async function runTest(cfg) {
   const ping = [{ role: "user", text: "Reply with the single word: ok" }];
   const out = { keys: [], openrouter: null, agents: [] };
+  if (!availableGemini.length && cfg.geminiKeys.length) await fetchGeminiList(cfg);
   const goodKeys = [];
   const defModel = parseSpec(cfg.defaultModel)[0] === "gemini" ? parseSpec(cfg.defaultModel)[1] : parseSpec(DEFAULT_MODEL)[1];
   await Promise.all(cfg.geminiKeys.map(async (k, i) => {
     try { await callGemini(k, defModel, "", ping, false); out.keys[i] = { index: i + 1, key: mask(k), model: defModel, ok: true, message: "شغال" }; goodKeys[i] = k; }
     catch (e) { out.keys[i] = { index: i + 1, key: mask(k), model: defModel, ok: false, status: e.status, message: explain(e) }; }
   }));
+  if (out.keys.some(k => k && k.status === 404) && !availableGemini.length) { await fetchGeminiList(cfg); out.keys.forEach(k => { if (k && !k.ok && k.status === 404) k.message += ` | موديلات متاحة عندك: ${availableGemini.slice(0, 5).join('، ')}`; }); }
   const good = goodKeys.filter(Boolean);
   if (cfg.openrouterKey) {
     const spec = Object.values({ ...cfg.models }).concat(cfg.defaultModel).find(s => s.startsWith("openrouter:")) || "openrouter:google/gemini-4-hydrogen";
@@ -153,15 +191,8 @@ http.createServer(async (req, res) => {
       if (url.pathname === "/api/test" && req.method === "POST") { const t = await runTest(cfg); t.at = Date.now(); lastTest = { ok: t.allOk, hash: cfgHash(cfg) }; return send(res, 200, t); }
       if (url.pathname === "/api/models" && req.method === "GET") {
         const out = { gemini: [], openrouter: [], errors: [] };
-        for (const k of cfg.geminiKeys) {
-          try {
-            const r = await fetch(`${GEMINI_BASE}/v1beta/models?pageSize=200`, { headers: { "x-goog-api-key": k } });
-            const j = await r.json();
-            if (!r.ok) throw new ApiError(r.status, j.error?.message || r.statusText);
-            out.gemini = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes("generateContent") && /^models\/gemini-/.test(m.name) && !/tts|image|live|audio|embed|transcribe|omni|computer-use/.test(m.name)).map(m => "gemini:" + m.name.replace("models/", ""));
-            break;
-          } catch (e) { out.errors.push("Gemini: " + explain(e)); }
-        }
+        const g = await fetchGeminiList(cfg); out.gemini = g.list.map(m => "gemini:" + m); out.errors.push(...g.errors);
+        if (g.list.length) { const before = JSON.stringify([cfg.defaultModel, cfg.models]); out.fixed = fixModels(cfg, g.list); if (JSON.stringify([cfg.defaultModel, cfg.models]) !== before) { saveCfg(cfg); lastTest = null; } out.defaultModel = cfg.defaultModel; }
         try {
           const r = await fetch(`${OPENROUTER_BASE}/v1/models`); const j = await r.json();
           out.openrouter = (j.data || []).map(m => m.id).filter(id => !id.includes(":") && /^(anthropic|openai|google|deepseek|x-ai|meta-llama|qwen|mistralai)\//.test(id)).slice(0, 80).map(id => "openrouter:" + id);
@@ -199,3 +230,4 @@ http.createServer(async (req, res) => {
     fs.createReadStream(f).pipe(res);
   } catch (e) { send(res, 500, { error: String(e.message || e) }); }
 }).listen(PORT, HOST, () => console.log(`Alpha Team شغال: http://${HOST === "0.0.0.0" ? "127.0.0.1" : HOST}:${PORT}`));
+
