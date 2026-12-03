@@ -100,3 +100,5 @@ $("#closeSettings").onclick = () => $("#settings").close();
 $("#saveBtn").onclick = async () => { await save(); $("#testOut").innerHTML = '<div class="banner bad">اتحفظ. لسه لازم تختبر الاتصال قبل ما تبدأ.</div>'; };
 $("#testBtn").onclick = test;
 loadCfg();
+// deep links: /#settings opens the settings screen, /#settings-test also runs the connection test
+if (location.hash.startsWith("#settings")) loadCfg().then(() => { buildSettings(); $("#settings").showModal(); if (location.hash === "#settings-test") test(); });
