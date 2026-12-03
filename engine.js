@@ -68,7 +68,8 @@ Tool rules:
   }
 
   async function withSlot(run, fn) {
-    const max = Math.max(1, loadCfg().concurrency || 3);
+    if (run.maxConc == null) run.maxConc = Math.max(1, loadCfg().concurrency || 3);
+    const max = run.maxConc;
     while (run.active >= max) await new Promise(r => run.queue.push(r));
     run.active++;
     try { return await fn(); } finally { run.active--; const n = run.queue.shift(); if (n) n(); }
@@ -134,7 +135,7 @@ Tool rules:
     const idx = AGENTS.indexOf(agent);
     emit(run, { type: "work", agent: agent.id, text: "thinking" });
     let res, lastErr;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
       try {
         const sys = system(agent) + (run.mem[agent.id].length ? "\n\nYour private memory notes:\n" + run.mem[agent.id].slice(-12).map(m => "- " + m).join("\n") : "");
         const text = await withSlot(run, () => callModel(loadCfg(), modelFor(loadCfg(), agent.id), sys, h, idx));
@@ -142,7 +143,13 @@ Tool rules:
       } catch (e) {
         lastErr = e;
         if (![429, 500, 503].includes(e.status)) break;
-        await new Promise(r => setTimeout(r, 4000 * (attempt + 1) ** 2));
+        let wait = 4000 * (attempt + 1) ** 2;
+        if (e.status === 429) {
+          run.maxConc = Math.max(1, (run.maxConc ?? 3) - 1);
+          wait = Math.min(75, (e.retry || 20) + 1) * 1000;
+          emit(run, { type: "status", text: `${agent.name}: حد الدقيقة (429)، هيشتغل تاني بعد ${Math.ceil(wait / 1000)} ثانية (التوازي بقى ${run.maxConc})` });
+        }
+        await new Promise(r => setTimeout(r, wait));
       }
     }
     emit(run, { type: "work", agent: agent.id, text: "idle" });

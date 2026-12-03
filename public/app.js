@@ -39,7 +39,7 @@ async function save() {
   document.querySelectorAll("#modelList select").forEach(s => { const c = document.querySelector(`[data-custom="${s.dataset.agent}"]`).value.trim(); models[s.dataset.agent] = c || s.value; });
   const body = { keepKeys: keep, addKeys, defaultModel: $("#defModel").value, models };
   if ($("#orKey").value.trim()) body.openrouterKey = $("#orKey").value.trim();
-  cfg = { ...cfg, ...(await api("/api/config", body)) }; cfg.agents.forEach(a => agents[a.id] = a);
+  const sv = await api("/api/config", body); cfg = { ...cfg, ...sv }; window.lastFix = sv; cfg.agents.forEach(a => agents[a.id] = a);
   $("#newKeys").value = ""; $("#orKey").value = ""; tested = false; buildSettings(); updateStatus();
 }
 async function test() {
@@ -48,11 +48,12 @@ async function test() {
   const t = await api("/api/test", {});
   let h = "";
   if (!t.keys.length) h += '<div class="t bad">❌ مفيش مفتاح چيمناي متسجل</div>';
-  t.keys.forEach(k => h += `<div class="t ${k.ok ? "ok" : "bad"}">${k.ok ? "✅" : "❌"} مفتاح چيمناي #${k.index} <span dir="ltr">${esc(k.key)}</span> · موديل الاختبار: <span dir="ltr">${esc(k.model || "")}</span> — ${esc(k.message)}</div>`);
+  t.keys.forEach(k => h += `<div class="t ${k.ok ? "ok" : "bad"}">${k.warn ? "⏳" : k.ok ? "✅" : "❌"} مفتاح چيمناي #${k.index} <span dir="ltr">${esc(k.key)}</span> · موديل الاختبار: <span dir="ltr">${esc(k.model || "")}</span> — ${esc(k.message)}</div>`);
   if (t.openrouter) h += `<div class="t ${t.openrouter.ok ? "ok" : "bad"}">${t.openrouter.ok ? "✅" : "❌"} OpenRouter — ${esc(t.openrouter.message)}</div>`;
-  t.agents.forEach(a => h += `<div class="t ${a.ok ? "ok" : "bad"}">${a.ok ? "✅" : "❌"} ${esc(a.name)} (${esc(a.role)}) · <span dir="ltr">${esc(a.model)}</span> — ${esc(a.message)}</div>`);
-  const bad = t.agents.filter(a => !a.ok);
-  h = (t.allOk ? `<div class="banner ok">الفريق كله شغال: ${t.agents.length} وكيل اتختبروا بطلب حقيقي. تقدر تبدأ.</div>` : `<div class="banner bad">الفريق مش جاهز. مش شغالين: ${bad.map(a => a.name).join("، ")}.</div>`) + h;
+  t.agents.forEach(a => h += `<div class="t ${a.ok ? "ok" : "bad"}">${a.warn ? "⏳" : a.ok ? "✅" : "❌"} ${esc(a.name)} (${esc(a.role)}) · <span dir="ltr">${esc(a.model)}</span> — ${esc(a.message)}</div>`);
+  const bad = t.agents.filter(a => !a.ok), lim = t.agents.filter(a => a.warn);
+  if (t.fixed?.length || t.notes?.length) h = `<div class="banner ok">${t.fixed?.length ? `⚠️ ${t.fixed.length} وكلاء اتصحح موديلهم (${t.fixed.map(f => f.name).join("، ")}). ` : ""}${(t.notes || []).map(esc).join(" · ")}</div>` + h;
+  h = (t.allOk ? `<div class="banner ok">الفريق جاهز: ${t.agents.length - lim.length} وكيل ردوا بطلب حقيقي${lim.length ? ` و${lim.length} موديلهم موجود بس واصل حد الدقيقة (هيشتغلوا تاني لوحدهم)` : ""}. تقدر تبدأ.</div>` : `<div class="banner bad">الفريق مش جاهز. مش شغالين: ${bad.map(a => a.name).join("، ")}.</div>`) + h;
   $("#testOut").innerHTML = h; tested = !!t.allOk; updateStatus();
 }
 function post(html, cls = "") { const d = document.createElement("div"); d.className = cls; d.innerHTML = html; $("#feed").append(d); $("#feed").scrollTop = 1e9; }
@@ -97,7 +98,7 @@ $("#stopBtn").onclick = () => api(`/api/run/${runId}/stop`, {});
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { document.querySelectorAll(".tabs button,.tab").forEach(x => x.classList.remove("on")); b.classList.add("on"); $("#tab-" + b.dataset.tab).classList.add("on"); });
 $("#settingsBtn").onclick = () => { buildSettings(); $("#settings").showModal(); };
 $("#closeSettings").onclick = () => $("#settings").close();
-$("#saveBtn").onclick = async () => { await save(); $("#testOut").innerHTML = '<div class="banner bad">اتحفظ. لسه لازم تختبر الاتصال قبل ما تبدأ.</div>'; };
+$("#saveBtn").onclick = async () => { await save(); const f = window.lastFix || {}; $("#testOut").innerHTML = (f.fixed?.length ? `<div class="banner ok">⚠️ ${f.fixed.length} وكلاء اتصحح موديلهم (${f.fixed.map(x => x.name).join("، ")})</div>` : "") + (f.notes?.length ? `<div class="banner ok">${f.notes.map(esc).join(" · ")}</div>` : "") + '<div class="banner bad">اتحفظ. لسه لازم تختبر الاتصال قبل ما تبدأ.</div>'; };
 $("#testBtn").onclick = test;
 $("#modelsBtn").onclick = async () => {
   $("#modelsOut").textContent = "بيجيب القائمة من جوجل…";

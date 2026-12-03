@@ -30,7 +30,15 @@ const modelFor = (cfg, id) => cfg.models[id] || cfg.defaultModel;
 const parseSpec = s => { const i = s.indexOf(":"); return i < 0 ? ["gemini", s] : [s.slice(0, i), s.slice(i + 1)]; };
 
 let availableGemini = []; // last live ListModels result (bare model ids)
-class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+class ApiError extends Error { constructor(status, msg, retry) { super(msg); this.status = status; this.retry = retry; } }
+const cool = new Map(); let rr = 0; // key -> cooldown-until (ms) after a 429; rr rotates the starting key
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function retrySecs(j, r) {
+  const d = (j.error?.details || []).find(x => String(x['@type'] || '').includes('RetryInfo'))?.retryDelay;
+  const m = String(j.error?.message || '').match(/retry in ([\d.]+)s/i);
+  const h = +r.headers.get('retry-after');
+  return Math.ceil(parseFloat(d) || (m && parseFloat(m[1])) || h || 30);
+}
 
 async function callGemini(key, model, system, history, json = true) {
   const body = {
@@ -42,7 +50,7 @@ async function callGemini(key, model, system, history, json = true) {
     method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": key }, body: JSON.stringify(body)
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new ApiError(r.status, j.error?.message || r.statusText);
+  if (!r.ok) throw new ApiError(r.status, j.error?.message || r.statusText, r.status === 429 ? retrySecs(j, r) : undefined);
   const t = j.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") || "";
   if (!t) throw new ApiError(502, "empty response: " + (j.candidates?.[0]?.finishReason || j.promptFeedback?.blockReason || "unknown"));
   return t;
@@ -59,7 +67,8 @@ async function callOpenRouter(key, model, system, history, json = true) {
   if (!t) throw new ApiError(502, "empty response");
   return t;
 }
-// Try each Gemini key in rotation (starting from a per-agent offset) on quota/overload errors.
+const isKeyBad = e => [401, 403].includes(e.status) || (e.status === 400 && /api key/i.test(e.message));
+// Gemini: round-robin over keys, skip keys cooling down after a 429, wait (max 70s) only if every key is cooling.
 async function callModel(cfg, spec, system, history, offset = 0, json = true, onlyKeys = null) {
   const [provider, model] = parseSpec(spec);
   if (provider === "openrouter") {
@@ -68,11 +77,22 @@ async function callModel(cfg, spec, system, history, offset = 0, json = true, on
   }
   const keys = onlyKeys || cfg.geminiKeys;
   if (!keys.length) throw new ApiError(0, "مفيش مفتاح چيمناي متسجل");
+  const start = (rr++ + offset) % keys.length;
+  const order = keys.map((_, i) => keys[(start + i) % keys.length]);
+  const now = Date.now();
+  const ready = order.filter(k => (cool.get(k) || 0) <= now), cooling = order.filter(k => (cool.get(k) || 0) > now).sort((a, b) => cool.get(a) - cool.get(b));
+  if (!ready.length) await sleep(Math.min(70000, cool.get(cooling[0]) - now + 300));
   let last;
-  for (let i = 0; i < keys.length; i++) {
-    try { return await callGemini(keys[(offset + i) % keys.length], model, system, history, json); }
-    catch (e) { last = e; const keyBad = [401, 403].includes(e.status) || (e.status === 400 && /api key/i.test(e.message)); if (![429, 500, 503].includes(e.status) && !keyBad) break; }
+  for (const k of [...ready, ...cooling]) {
+    try { return await callGemini(k, model, system, history, json); }
+    catch (e) {
+      last = e;
+      if (e.status === 429) { cool.set(k, Date.now() + (e.retry || 30) * 1000); continue; }
+      if (e.status === 500 || e.status === 503 || isKeyBad(e)) continue;
+      break;
+    }
   }
+  if (last && last.status === 429) { const soon = Math.min(...order.map(k => cool.get(k) || 0)); last.retry = Math.max(1, Math.ceil((soon - Date.now()) / 1000)); }
   throw last;
 }
 
@@ -87,7 +107,7 @@ function extractJson(t) {
 function publicCfg(cfg) {
   return {
     geminiKeys: cfg.geminiKeys.map(mask), openrouterSet: !!cfg.openrouterKey, openrouterMasked: cfg.openrouterKey ? mask(cfg.openrouterKey) : "",
-    defaultModel: cfg.defaultModel, models: cfg.models, modelChoices: MODELS,
+    defaultModel: cfg.defaultModel, models: cfg.models, modelChoices: availableGemini.length ? [...availableGemini.map(m => "gemini:" + m), ...MODELS.filter(m => m.startsWith("openrouter:"))] : MODELS,
     agents: AGENTS.map(({ id, name, role, emoji, color }) => ({ id, name, role, emoji, color, model: modelFor(cfg, id) }))
   };
 }
@@ -105,22 +125,38 @@ async function fetchGeminiList(cfg) {
   }
   return { list: [], errors };
 }
-const PREFERRED = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3-flash-preview", "gemini-4-hydrogen"];
-// Replace any agent/default Gemini model that Google's live list does not contain.
-function fixModels(cfg, list) {
-  const fixed = []; const has = m => list.includes(m);
-  let def = parseSpec(cfg.defaultModel);
-  if (def[0] === "gemini" && !has(def[1])) { const pick = PREFERRED.find(has) || list[0]; if (pick) { cfg.defaultModel = "gemini:" + pick; } }
-  const dm = parseSpec(cfg.defaultModel);
-  for (const a of AGENTS) {
-    const spec = cfg.models[a.id]; if (!spec) { continue; }
-    const [p, m] = parseSpec(spec);
-    if (p === "gemini" && !has(m)) { cfg.models[a.id] = cfg.defaultModel; fixed.push({ id: a.id, name: a.name, from: spec }); }
+const PREFERRED = ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.5-flash-lite"];
+const ping0 = [{ role: "user", text: "Reply with the single word: ok" }];
+// Does this model actually answer for this account? 429 means it exists (just rate limited). 404 means no.
+async function probe(cfg, model) {
+  let last;
+  for (const k of cfg.geminiKeys) {
+    try { await callGemini(k, model, "", ping0, false); return { ok: true }; }
+    catch (e) { last = e; if (e.status === 429) return { ok: true, limited: true }; if (e.status === 404) return { ok: false, status: 404 }; if (!isKeyBad(e)) return { ok: false, status: e.status }; }
   }
-  // agents with no explicit model follow the default; if default is gemini and missing we already replaced it
-  return fixed;
+  return { ok: false, status: last && last.status };
 }
-const explainBase = e => e.status === 0 ? e.message : e.status === 401 || e.status === 403 || (e.status === 400 && /api key/i.test(e.message)) ? `مفتاح مرفوض (${e.status === 400 ? 400 : e.status}): ${e.message}` : e.status === 429 ? `الكوتا خلصت (429): ${e.message}` : e.status === 404 ? `الموديل مش موجود (404): ${e.message}` : `خطأ ${e.status || ""}: ${e.message}`;
+// Pick models from Google's live ListModels, then confirm with a real call. Fixes default and per-agent models.
+async function autoFix(cfg, doProbe) {
+  const g = await fetchGeminiList(cfg); const list = g.list; const fixed = []; const notes = [...g.errors];
+  if (!list.length) return { fixed, notes, list };
+  const has = m => list.includes(m);
+  const cache = {};
+  const works = async m => (cache[m] ??= doProbe ? (await probe(cfg, m)).ok : true);
+  const dm = parseSpec(cfg.defaultModel);
+  if (dm[0] === "gemini" && !(has(dm[1]) && await works(dm[1]))) {
+    const cands = [...PREFERRED.filter(has), ...list.filter(m => !PREFERRED.includes(m) && !/^gemini-2\./.test(m)), ...list.filter(m => /^gemini-2\./.test(m))];
+    let pick = null; for (const c of cands.slice(0, 8)) { if (await works(c)) { pick = c; break; } }
+    if (pick) { notes.push(`الموديل الافتراضي اتغير من ${cfg.defaultModel} إلى gemini:${pick}`); cfg.defaultModel = "gemini:" + pick; }
+  }
+  for (const a of AGENTS) {
+    const spec = cfg.models[a.id]; if (!spec) continue;
+    const [p, m] = parseSpec(spec);
+    if (p === "gemini" && !(has(m) && await works(m))) { cfg.models[a.id] = cfg.defaultModel; fixed.push({ id: a.id, name: a.name, from: spec }); }
+  }
+  return { fixed, notes, list };
+}
+const explainBase = e => e.status === 0 ? e.message : e.status === 401 || e.status === 403 || (e.status === 400 && /api key/i.test(e.message)) ? `مفتاح مرفوض (${e.status === 400 ? 400 : e.status}): ${e.message}` : e.status === 429 ? `حد الدقيقة/الكوتا (429)، هيشتغل تاني بعد ~${Math.ceil(e.retry || 30)} ثانية: ${e.message}` : e.status === 404 ? `الموديل مش موجود (404): ${e.message}` : `خطأ ${e.status || ""}: ${e.message}`;
 
 const explain = e => {
   let m = explainBase(e);
@@ -136,7 +172,10 @@ async function runTest(cfg) {
   const defModel = parseSpec(cfg.defaultModel)[0] === "gemini" ? parseSpec(cfg.defaultModel)[1] : parseSpec(DEFAULT_MODEL)[1];
   await Promise.all(cfg.geminiKeys.map(async (k, i) => {
     try { await callGemini(k, defModel, "", ping, false); out.keys[i] = { index: i + 1, key: mask(k), model: defModel, ok: true, message: "شغال" }; goodKeys[i] = k; }
-    catch (e) { out.keys[i] = { index: i + 1, key: mask(k), model: defModel, ok: false, status: e.status, message: explain(e) }; }
+    catch (e) {
+      if (e.status === 429) { out.keys[i] = { index: i + 1, key: mask(k), model: defModel, ok: true, warn: true, status: 429, message: `مفتاح سليم لكن وصل حد الدقيقة (429). هيشتغل تاني بعد ~${Math.ceil(e.retry || 30)} ثانية. ${e.message}` }; goodKeys[i] = k; cool.set(k, Date.now() + (e.retry || 30) * 1000); }
+      else out.keys[i] = { index: i + 1, key: mask(k), model: defModel, ok: false, status: e.status, message: explain(e) };
+    }
   }));
   if (out.keys.some(k => k && k.status === 404) && !availableGemini.length) { await fetchGeminiList(cfg); out.keys.forEach(k => { if (k && !k.ok && k.status === 404) k.message += ` | موديلات متاحة عندك: ${availableGemini.slice(0, 5).join('، ')}`; }); }
   const good = goodKeys.filter(Boolean);
@@ -145,15 +184,21 @@ async function runTest(cfg) {
     try { await callOpenRouter(cfg.openrouterKey, parseSpec(spec)[1], "", ping, false); out.openrouter = { ok: true, message: "شغال" }; }
     catch (e) { out.openrouter = { ok: false, status: e.status, message: explain(e) }; }
   }
-  await Promise.all(AGENTS.map(async (a, idx) => {
+  const testAgent = async (a, idx) => {
     const spec = modelFor(cfg, a.id);
     const row = { id: a.id, name: a.name, role: a.role, model: spec };
+    const isG = parseSpec(spec)[0] === "gemini";
     try {
-      if (parseSpec(spec)[0] === "gemini" && !good.length) { const f = out.keys.find(k => k && !k.ok); throw new ApiError(0, f ? `كل مفاتيح چيمناي فشلت. أول خطأ: ${f.message}` : "مفيش مفتاح چيمناي متسجل"); };
-      await callModel(cfg, spec, "", ping, idx, false, parseSpec(spec)[0] === "gemini" ? good : null);
+      if (isG && !good.length) { const f = out.keys.find(k => k && !k.ok); throw new ApiError(0, f ? `كل مفاتيح چيمناي فشلت. أول خطأ: ${f.message}` : "مفيش مفتاح چيمناي متسجل"); }
+      try { await callModel(cfg, spec, "", ping, idx, false, isG ? good : null); }
+      catch (e) { if (e.status !== 429) throw e; await sleep(Math.min(45, e.retry || 20) * 1000); await callModel(cfg, spec, "", ping, idx, false, isG ? good : null); }
       out.agents.push({ ...row, ok: true, message: "شغال" });
-    } catch (e) { out.agents.push({ ...row, ok: false, status: e.status, message: explain(e) }); }
-  }));
+    } catch (e) {
+      if (e.status === 429) out.agents.push({ ...row, ok: true, warn: true, status: 429, message: `الموديل موجود والمفتاح سليم، لكن وصل حد الدقيقة (429). هيشتغل تاني بعد ~${Math.ceil(e.retry || 30)} ثانية.` });
+      else out.agents.push({ ...row, ok: false, status: e.status, message: explain(e) });
+    }
+  };
+  { let next = 0; const pool = Array.from({ length: 3 }, async () => { while (next < AGENTS.length) { const i = next++; await testAgent(AGENTS[i], i); } }); await Promise.all(pool); }
   out.agents.sort((a, b) => AGENTS.findIndex(x => x.id === a.id) - AGENTS.findIndex(x => x.id === b.id));
   out.allOk = out.agents.every(a => a.ok);
   out.workingKeys = good.length;
@@ -186,13 +231,15 @@ http.createServer(async (req, res) => {
         if (typeof b.defaultModel === "string" && b.defaultModel) cfg.defaultModel = b.defaultModel;
         if (b.models && typeof b.models === "object") cfg.models = Object.fromEntries(Object.entries(b.models).filter(([k, v]) => AGENTS.some(a => a.id === k) && v));
         saveCfg(cfg); lastTest = null;
-        return send(res, 200, publicCfg(cfg));
+        let af = { fixed: [], notes: [] };
+        if (cfg.geminiKeys.length) { try { af = await autoFix(cfg, true); if (af.fixed.length || af.notes.some(n => n.includes('اتغير'))) saveCfg(cfg); } catch {} }
+        return send(res, 200, { ...publicCfg(cfg), fixed: af.fixed, notes: af.notes });
       }
-      if (url.pathname === "/api/test" && req.method === "POST") { const t = await runTest(cfg); t.at = Date.now(); lastTest = { ok: t.allOk, hash: cfgHash(cfg) }; return send(res, 200, t); }
+      if (url.pathname === "/api/test" && req.method === "POST") { const af = cfg.geminiKeys.length ? await autoFix(cfg, true) : { fixed: [], notes: [] }; if (af.fixed.length || af.notes.some(n => n.includes("اتغير"))) saveCfg(cfg); const t = await runTest(cfg); t.fixed = af.fixed; t.notes = af.notes; t.at = Date.now(); lastTest = { ok: t.allOk, hash: cfgHash(cfg) }; return send(res, 200, t); }
       if (url.pathname === "/api/models" && req.method === "GET") {
         const out = { gemini: [], openrouter: [], errors: [] };
         const g = await fetchGeminiList(cfg); out.gemini = g.list.map(m => "gemini:" + m); out.errors.push(...g.errors);
-        if (g.list.length) { const before = JSON.stringify([cfg.defaultModel, cfg.models]); out.fixed = fixModels(cfg, g.list); if (JSON.stringify([cfg.defaultModel, cfg.models]) !== before) { saveCfg(cfg); lastTest = null; } out.defaultModel = cfg.defaultModel; }
+        if (g.list.length) { const before = JSON.stringify([cfg.defaultModel, cfg.models]); const af = await autoFix(cfg, true); out.fixed = af.fixed; out.notes = af.notes; if (JSON.stringify([cfg.defaultModel, cfg.models]) !== before) { saveCfg(cfg); lastTest = null; } out.defaultModel = cfg.defaultModel; }
         try {
           const r = await fetch(`${OPENROUTER_BASE}/v1/models`); const j = await r.json();
           out.openrouter = (j.data || []).map(m => m.id).filter(id => !id.includes(":") && /^(anthropic|openai|google|deepseek|x-ai|meta-llama|qwen|mistralai)\//.test(id)).slice(0, 80).map(id => "openrouter:" + id);
