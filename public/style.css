@@ -78,3 +78,6 @@ bdi,.tm{unicode-bidi:isolate}
 .thought,.file,.err,.sys{unicode-bidi:plaintext}
 .t span[dir=auto],.banner{unicode-bidi:plaintext}
 #files button{unicode-bidi:isolate;direction:ltr}
+
+.bub .h{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px}
+.bub .h .who,.bub .h .kind{unicode-bidi:isolate}

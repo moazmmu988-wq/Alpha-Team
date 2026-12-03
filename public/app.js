@@ -80,7 +80,7 @@ function render(ev) {
   if (ev.type === "message") {
     const c = a ? a.color : "#8b91a3", em = a ? a.emoji : "👤";
     const tags = (ev.kind || "") + (ev.replyTo ? " · رد على " + ev.replyTo : "");
-    post(`<div class="av" style="background:${c}33">${em}</div><div class="bub" style="--c:${c}"><div class="h"><b>${bd(nm(ev.from))}</b> ← ${bd(nm(ev.to))} · ${bd(tags)} · ${tmSpan(ev.ts)}</div><div class="txt" dir="auto">${esc(ev.text)}</div>${ev.expectsReply ? '<div class="q">⏳ مستني رد</div>' : ""}</div>`, "msg" + (ev.from === "user" ? " user" : ""));
+    post(`<div class="av" style="background:${c}33">${em}</div><div class="bub" style="--c:${c}"><div class="h"><span class="who"><b>${bd(nm(ev.from))}</b> ← ${bd(nm(ev.to))}</span><span class="kind" dir="auto">${esc(tags)}</span>${tmSpan(ev.ts)}</div><div class="txt" dir="auto">${esc(ev.text)}</div>${ev.expectsReply ? '<div class="q">⏳ مستني رد</div>' : ""}</div>`, "msg" + (ev.from === "user" ? " user" : ""));
   } else if (ev.type === "thought") post(`${bd(nm(ev.agent))}: <span dir="auto">${esc(ev.text)}</span>`, "thought");
   else if (ev.type === "file") post(`📄 <bdi dir="ltr">${esc(ev.name)}</bdi> (${ev.size} حرف) · ${bd(nm(ev.agent))}`, "file");
   else if (ev.type === "error") post(`❌ <span dir="auto">${esc(ev.text)}</span>`, "err");
