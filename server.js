@@ -34,7 +34,7 @@ const modelFor = (cfg, id) => cfg.models[id] || cfg.defaultModel;
 const parseSpec = s => { const i = s.indexOf(":"); return i < 0 ? ["gemini", s] : [s.slice(0, i), s.slice(i + 1)]; };
 
 let availableGemini = []; // last live ListModels result (bare model ids)
-class ApiError extends Error { constructor(status, msg, retry) { super(msg); this.status = status; this.retry = retry; } }
+class ApiError extends Error { constructor(status, msg, retry, reason) { super(msg); this.status = status; this.retry = retry; this.reason = reason; } }
 const cool = new Map(); let rr = 0; // key -> cooldown-until (ms) after a 429; rr rotates the starting key
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function retrySecs(j, r) {
@@ -56,7 +56,8 @@ async function callGemini(key, model, system, history, json = true) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { log(`gemini ${model} key ${mask(key)} -> ${r.status}: ${String(j.error?.message || r.statusText).slice(0, 160)}`); throw new ApiError(r.status, j.error?.message || r.statusText, r.status === 429 ? retrySecs(j, r) : undefined); }
   const t = j.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") || "";
-  if (!t) throw new ApiError(502, "empty response: " + (j.candidates?.[0]?.finishReason || j.promptFeedback?.blockReason || "unknown"));
+  const fr = j.candidates?.[0]?.finishReason || j.promptFeedback?.blockReason || "";
+  if (!t || fr === "MAX_TOKENS" || fr === "MALFORMED_RESPONSE") { log(`gemini ${model} key ${mask(key)} -> 502 empty/cut reply (${fr || "no reason"})`); throw new ApiError(502, "empty or cut-off response: " + (fr || "unknown"), undefined, fr || "EMPTY"); }
   return t;
 }
 async function callOpenRouter(key, model, system, history, json = true) {
@@ -92,7 +93,7 @@ async function callModel(cfg, spec, system, history, offset = 0, json = true, on
     catch (e) {
       last = e;
       if (e.status === 429) { cool.set(k, Date.now() + (e.retry || 30) * 1000); continue; }
-      if (e.status === 500 || e.status === 503 || isKeyBad(e)) continue;
+      if (e.status === 500 || e.status === 502 || e.status === 503 || isKeyBad(e)) continue;
       break;
     }
   }
@@ -160,7 +161,7 @@ async function autoFix(cfg, doProbe) {
   }
   return { fixed, notes, list };
 }
-const explainBase = e => e.status === 0 ? e.message : e.status === 401 || e.status === 403 || (e.status === 400 && /api key/i.test(e.message)) ? `مفتاح مرفوض (${e.status === 400 ? 400 : e.status}): ${e.message}` : e.status === 429 ? `حد الدقيقة/الكوتا (429)، هيشتغل تاني بعد ~${Math.ceil(e.retry || 30)} ثانية: ${e.message}` : e.status === 404 ? `الموديل مش موجود (404): ${e.message}` : `خطأ ${e.status || ""}: ${e.message}`;
+const explainBase = e => e.reason ? ({ MAX_TOKENS: `الرد اتقطع لأنه وصل حد الطول (MAX_TOKENS)`, MALFORMED_RESPONSE: `جوجل رجّع رد معطوب (MALFORMED_RESPONSE)`, SAFETY: `جوجل حجب الرد (SAFETY)`, EMPTY: `جوجل رجّع رد فاضي` }[e.reason] || `جوجل رجّع رد فاضي أو غير مكتمل (${e.reason})`) : e.status === 0 ? e.message : e.status === 401 || e.status === 403 || (e.status === 400 && /api key/i.test(e.message)) ? `مفتاح مرفوض (${e.status === 400 ? 400 : e.status}): ${e.message}` : e.status === 429 ? `حد الدقيقة/الكوتا (429)، هيشتغل تاني بعد ~${Math.ceil(e.retry || 30)} ثانية: ${e.message}` : e.status === 404 ? `الموديل مش موجود (404): ${e.message}` : `خطأ ${e.status || ""}: ${e.message}`;
 
 const explain = e => {
   let m = explainBase(e);
@@ -252,7 +253,8 @@ http.createServer(async (req, res) => {
         return send(res, 200, out);
       }
       if (url.pathname === "/api/logs" && req.method === "GET") { const n = Math.min(300, +url.searchParams.get("n") || 50); return send(res, 200, { lines: LOGS.slice(-n) }); }
-      if (url.pathname === "/api/state") return send(res, 200, { tested: !!(lastTest && lastTest.ok && lastTest.hash === cfgHash(cfg)) });
+      if (url.pathname === "/api/state") { const lr = engine.latest(); return send(res, 200, { tested: !!(lastTest && lastTest.ok && lastTest.hash === cfgHash(cfg)), latest: lr ? { id: lr.id, status: lr.status, turns: lr.turns, prompt: String(lr.prompt || "").slice(0, 120), stalled: lr.stalled || null } : null }); }
+      if (url.pathname === "/api/runs" && req.method === "GET") return send(res, 200, { runs: engine.list() });
       if (url.pathname === "/api/run" && req.method === "POST") {
         if (!(lastTest && lastTest.ok && lastTest.hash === cfgHash(cfg))) return send(res, 409, { error: "اعمل اختبار الاتصال الأول وخليه ينجح لكل الوكلاء" });
         const b = JSON.parse(await readBody(req) || "{}");
@@ -260,11 +262,14 @@ http.createServer(async (req, res) => {
         const run = engine.createRun(String(b.prompt).trim());
         return send(res, 200, { id: run.id });
       }
-      let m = url.pathname.match(/^\/api\/run\/(\w+)(?:\/(events|pause|resume|stop))?$/);
+      let m = url.pathname.match(/^\/api\/run\/(\w+)(?:\/(events|pause|resume|stop|continue))?$/);
       if (m) {
         const run = engine.get(m[1]); if (!run) return send(res, 404, { error: "run not found" });
-        if (m[2] === "events") { const after = +url.searchParams.get("after") || 0; return send(res, 200, { status: run.status, paused: run.paused, turns: run.turns, files: Object.keys(run.files), events: run.events.slice(after) }); }
-        if (m[2]) { engine.control(run, m[2]); return send(res, 200, { ok: true }); }
+        if (m[2] === "events") { const after = +url.searchParams.get("after") || 0; return send(res, 200, { status: run.status, paused: run.paused, turns: run.turns, stalled: run.stalled || null, files: Object.keys(run.files), events: run.events.slice(after) }); }
+        if (m[2]) {
+          if (m[2] === "continue" && !(run.status === "stalled" || run.status === "failed")) return send(res, 409, { error: "الـ run مش واقف، مفيش حاجة نكملها" });
+          engine.control(run, m[2]); return send(res, 200, { ok: true, status: run.status });
+        }
         return send(res, 200, { id: run.id, status: run.status });
       }
       return send(res, 404, { error: "not found" });

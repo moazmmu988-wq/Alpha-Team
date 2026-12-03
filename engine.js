@@ -8,6 +8,7 @@ module.exports = function ({ AGENTS, loadCfg, callModel, extractJson, parseSpec,
   fs.mkdirSync(RUNS_DIR, { recursive: true }); fs.mkdirSync(MEM_DIR, { recursive: true });
   const byId = Object.fromEntries(AGENTS.map(a => [a.id, a]));
   const MAX_TURNS = 60, MAX_PER_AGENT = 10, ASK_TIMEOUT_MS = 180000;
+  const BACKOFF = +(process.env.RETRY_BASE_MS || 3000); // retry backoff base; tests set it low
 
   const PROTOCOL = `
 You are one member of a real team of AI agents. You can only act through tools. Teammates:
@@ -63,6 +64,7 @@ Tool rules:
     runs.set(id, run);
     emit(run, { type: "status", text: "run started" });
     post(run, "user", "lead", "request", prompt + "\n\nPlan the work, assign steps to specialists with send_message, collect their answers, and call finish when the product (index.html, style.css, app.js) is done.");
+    saveState(run);
     setImmediate(() => pump(run));
     return run;
   }
@@ -95,7 +97,7 @@ Tool rules:
       const msgs = deliverable(run, a.id);
       if (!msgs) continue;
       run.busy[a.id] = true; launched = true;
-      runTurn(run, a, msgs).finally(() => { run.busy[a.id] = false; pump(run); });
+      runTurn(run, a, msgs).catch(err => { emit(run, { type: "error", agent: a.id, text: `${a.name}: خطأ داخلي: ${err.message}` }); }).finally(() => { run.busy[a.id] = false; saveState(run); pump(run); });
     }
     if (launched) return;
     const anyBusy = Object.values(run.busy).some(Boolean);
@@ -119,46 +121,64 @@ Tool rules:
     if (run.status !== "running") return;
     run.status = status;
     emit(run, { type: "status", text: "run " + status });
+    saveState(run);
   }
 
-  function filesBlock(run) {
+  function filesBlock(run, limit = 40000, per = Infinity) {
     let out = "", total = 0;
-    for (const [n, c] of Object.entries(run.files)) { const s = `--- FILE ${n} ---\n${c}\n`; if (total + s.length > 40000) { out += `--- FILE ${n} (omitted, ${c.length} chars) ---\n`; continue; } out += s; total += s.length; }
+    for (const [n, c0] of Object.entries(run.files)) { const c = c0.length > per ? c0.slice(0, per) + "\n...(trimmed)" : c0; const s = `--- FILE ${n} ---\n${c}\n`; if (total + s.length > limit) { out += `--- FILE ${n} (omitted, ${c0.length} chars) ---\n`; continue; } out += s; total += s.length; }
     return out || "(no files yet)";
   }
 
+  const AR_ERR = ["", "", ""];
   async function runTurn(run, agent, msgs) {
     run.turns++; run.agentTurns[agent.id]++;
     const lines = msgs.map(m => `[${m.id} from ${m.from}${m.kind ? " / " + m.kind : ""}${m.expectsReply ? " / REPLY REQUIRED" : ""}] ${m.text}`).join("\n");
-    const content = `INBOX:\n${lines}\n\nPROJECT FILES:\n${filesBlock(run)}\n\nRespond now with your JSON.`;
-    const h = [...run.hist[agent.id].slice(-6), { role: "user", text: content }];
+    const mk = compact => `INBOX:\n${lines}\n\nPROJECT FILES:\n${compact ? filesBlock(run, 9000, 1500) : filesBlock(run)}\n\nRespond now with your JSON.${compact ? " Keep it SHORT: at most 1500 words in total." : ""}`;
+    const content = mk(false);
     const idx = AGENTS.indexOf(agent);
     emit(run, { type: "work", agent: agent.id, text: "thinking" });
-    let res, lastErr;
-    for (let attempt = 0; attempt < 5; attempt++) {
+    const MAXTRY = 5;
+    let res, lastErr, tries = 0;
+    for (let attempt = 0; attempt < MAXTRY; attempt++) {
+      tries = attempt + 1;
+      const shrink = attempt >= 2 && lastErr && (lastErr.status === 502 || lastErr.reason);
+      const h = shrink ? [{ role: "user", text: mk(true) }] : [...run.hist[agent.id].slice(-6), { role: "user", text: content }];
+      const jsonMode = !(attempt >= 1 && lastErr && lastErr.status === 502); // retry without JSON mode if Google returned an empty/malformed reply
       try {
         const sys = system(agent) + (run.mem[agent.id].length ? "\n\nYour private memory notes:\n" + run.mem[agent.id].slice(-12).map(m => "- " + m).join("\n") : "");
-        const text = await withSlot(run, () => callModel(loadCfg(), modelFor(loadCfg(), agent.id), sys, h, idx));
+        const text = await withSlot(run, () => callModel(loadCfg(), modelFor(loadCfg(), agent.id), sys, h, idx + attempt, jsonMode));
         res = extractJson(text); break;
       } catch (e) {
         lastErr = e;
-        if (![429, 500, 503].includes(e.status)) break;
-        let wait = 4000 * (attempt + 1) ** 2;
+        if (![429, 500, 502, 503].includes(e.status)) break;
+        if (attempt === MAXTRY - 1) break;
+        let wait = BACKOFF * (attempt + 1);
         if (e.status === 429) {
           run.maxConc = Math.max(1, (run.maxConc ?? 3) - 1);
           wait = Math.min(75, (e.retry || 20) + 1) * 1000;
           emit(run, { type: "status", text: `${agent.name}: حد الدقيقة (429)، هيشتغل تاني بعد ${Math.ceil(wait / 1000)} ثانية (التوازي بقى ${run.maxConc})` });
+        } else {
+          emit(run, { type: "status", text: `${agent.name}: ${explain(e)}. محاولة ${attempt + 2} من ${MAXTRY} بعد ${Math.ceil(wait / 1000)} ثانية${attempt + 1 >= 2 ? " (برومبت أصغر)" : ""}` });
         }
         await new Promise(r => setTimeout(r, wait));
       }
     }
     emit(run, { type: "work", agent: agent.id, text: "idle" });
     if (!res) {
-      global.alphaLog && global.alphaLog(`run ${run.id} ${agent.name} failed: ${explain(lastErr)}`.slice(0, 300));
-      emit(run, { type: "error", agent: agent.id, text: `${agent.name} (${agent.role}) فشل: ${explain(lastErr)}`, status: lastErr.status });
-      if (agent.id === "lead") { finish(run, "failed"); return; }
-      run.inbox.lead.push({ id: "sys", from: "system", kind: "error", text: `${agent.name}'s model call failed (${explain(lastErr)}). Their work was NOT done; reassign or continue without it.` });
-      return;
+      const why = `${agent.name} (${agent.role}) فشل بعد ${tries} محاولات: ${explain(lastErr)}`;
+      global.alphaLog && global.alphaLog(`run ${run.id} ${why}`.slice(0, 300));
+      emit(run, { type: "error", agent: agent.id, text: why, status: lastErr.status });
+      if (agent.id === "lead") {
+        // Do not kill the run: put the lead's inbox back and wait for "كمّل من مكانه".
+        run.inbox.lead.unshift(...msgs); run.turns--; run.agentTurns.lead--;
+        run.status = "stalled"; run.stalled = { agent: "lead", reason: why };
+        emit(run, { type: "status", text: "الـ run واقف بعد فشل القائد. الحالة اتحفظت، دوس «كمّل من مكانه»." });
+        saveState(run); return;
+      }
+      emit(run, { type: "message", from: "system", to: "lead", kind: "error", text: `⚠️ ${agent.name} (${agent.role}) فشل بعد ${tries} محاولات: ${explain(lastErr)}. شغله ما اتعملش — القائد هيكمّل أو يعيد التوزيع.` });
+      run.inbox.lead.push({ id: "sys", from: "system", kind: "error", text: `${agent.name}'s model call failed after ${tries} tries (${explain(lastErr)}). Their work was NOT done; reassign or continue without it.` });
+      saveState(run); return;
     }
     run.hist[agent.id].push({ role: "user", text: content.slice(0, 3000) }, { role: "model", text: JSON.stringify(res).slice(0, 3000) });
     if (res.thought) emit(run, { type: "thought", agent: agent.id, text: String(res.thought) });
@@ -195,11 +215,34 @@ Tool rules:
     }
   }
 
+  function saveState(run) {
+    try {
+      const { id, prompt, status, started, files, turns, agentTurns, finalAsked, inbox, waiting, pending, hist, paused, finalSummary, maxConc, stalled } = run;
+      fs.writeFileSync(path.join(RUNS_DIR, run.id, "state.json"), JSON.stringify({ id, prompt, status, started, files, turns, agentTurns, finalAsked, inbox, waiting, pending, hist, paused, finalSummary, maxConc, stalled }));
+    } catch {}
+  }
+  // On server start, reload saved runs; a run that was running when the server stopped becomes "stalled" and can be continued.
+  function loadRuns() {
+    for (const id of fs.existsSync(RUNS_DIR) ? fs.readdirSync(RUNS_DIR) : []) {
+      try {
+        const st = JSON.parse(fs.readFileSync(path.join(RUNS_DIR, id, "state.json"), "utf8"));
+        const events = fs.existsSync(path.join(RUNS_DIR, id, "bus.jsonl")) ? fs.readFileSync(path.join(RUNS_DIR, id, "bus.jsonl"), "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l)) : [];
+        const run = { ...st, events, busy: {}, active: 0, queue: [] };
+        AGENTS.forEach(a => { run.busy[a.id] = false; run.inbox[a.id] ||= []; run.hist[a.id] ||= []; run.agentTurns[a.id] ||= 0; run.mem = run.mem || {}; run.mem[a.id] = loadMem(a.id); });
+        if (run.status === "running") { run.status = "stalled"; run.stalled = { agent: "-", reason: "السيرفر اتقفل أثناء الشغل" }; }
+        events.filter(ev => ev.type === "work").forEach(() => {});
+        runs.set(id, run);
+      } catch {}
+    }
+  }
+  loadRuns();
   const get = id => runs.get(id);
   const control = (run, what) => {
     if (what === "pause") { run.paused = true; emit(run, { type: "status", text: "paused" }); }
     if (what === "resume") { run.paused = false; emit(run, { type: "status", text: "resumed" }); pump(run); }
-    if (what === "stop") { run.status = "stopped"; emit(run, { type: "status", text: "run stopped" }); }
+    if (what === "continue" && (run.status === "stalled" || run.status === "failed")) { run.status = "running"; run.stalled = null; run.paused = false; emit(run, { type: "status", text: "كمّلنا من نفس النقطة" }); pump(run); }
+    if (what === "stop") { run.status = "stopped"; emit(run, { type: "status", text: "run stopped" }); saveState(run); }
+    if (what === "pause" || what === "resume") saveState(run);
   };
-  return { createRun, get, control, list: () => [...runs.values()].map(r => ({ id: r.id, status: r.status, prompt: r.prompt.slice(0, 80) })) };
+  return { createRun, get, control, latest: () => [...runs.values()].sort((a, b) => b.started - a.started)[0] || null, list: () => [...runs.values()].map(r => ({ id: r.id, status: r.status, prompt: r.prompt.slice(0, 80) })) };
 };

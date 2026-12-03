@@ -95,10 +95,12 @@ async function tick() {
   r.events.forEach(render); after += r.events.length;
   if (r.files.join() !== lastFiles) { lastFiles = r.files.join(); renderFiles(r.files); if (r.files.includes("index.html")) { $("#frame").src = previewUrl(); } }
   $("#pauseBtn").textContent = r.paused ? "▶ كمّل" : "⏸ وقف";
+  const canContinue = r.status === "stalled" || r.status === "failed";
+  $("#contBtn").hidden = !canContinue;
   $("#status").textContent = `${statusAr(r.status, r.paused)} · أدوار: ${r.turns}`;
   if (r.status !== "running") { clearInterval(poll); poll = null; $("#pauseBtn").hidden = $("#stopBtn").hidden = true; if (r.files.includes("index.html")) $("#frame").src = previewUrl() + "?t=" + Date.now(); }
 }
-const statusAr = (s, p) => p ? "موقوف مؤقتاً" : ({ running: "الفريق شغال", done: "خلص", failed: "فشل (شوف الخطأ فوق)", stopped: "اتوقف" }[s] || s);
+const statusAr = (s, p) => p ? "موقوف مؤقتاً" : ({ running: "الفريق شغال", done: "خلص", failed: "فشل (شوف الخطأ فوق)", stalled: "واقف — الحالة محفوظة", stopped: "اتوقف" }[s] || s);
 // Preview is served from "localhost" when the UI is on 127.0.0.1 (and vice versa) so generated code runs in a different origin from the settings API.
 function previewUrl() { const alt = location.hostname === "127.0.0.1" ? "localhost" : "127.0.0.1"; return `${location.protocol}//${alt}:${location.port}/preview/${runId}/index.html`; }
 function renderFiles(list) {
@@ -113,11 +115,31 @@ $("#composer").onsubmit = async e => {
     post(`❌ <span dir="auto">${esc(msg)}</span>`, "err"); toast(msg, blocked); return;
   }
   $("#prompt").value = ""; $("#feed").innerHTML = ""; after = 0; lastFiles = ""; runId = r.id;
-  $("#pauseBtn").hidden = $("#stopBtn").hidden = false;
+  $("#pauseBtn").hidden = $("#stopBtn").hidden = false; $("#contBtn").hidden = true;
   poll = setInterval(tick, 1000); tick();
 };
 $("#pauseBtn").onclick = async () => { const paused = $("#pauseBtn").textContent.includes("كمّل"); await api(`/api/run/${runId}/${paused ? "resume" : "pause"}`, {}); };
 $("#stopBtn").onclick = () => api(`/api/run/${runId}/stop`, {});
+$("#contBtn").onclick = async () => {
+  if (!runId) return;
+  $("#contBtn").disabled = true;
+  const r = await api(`/api/run/${runId}/continue`, {});
+  $("#contBtn").disabled = false;
+  if (r.error) { post(`❌ <span dir="auto">${esc(r.error)}</span>`, "err"); return; }
+  $("#contBtn").hidden = true; $("#pauseBtn").hidden = $("#stopBtn").hidden = false;
+  if (!poll) poll = setInterval(tick, 1000); tick();
+};
+// After a reload (or a server restart) show the last saved run so it can be continued.
+async function restoreLastRun() {
+  if (location.hash.startsWith("#settings")) return;
+  const s = await api("/api/state"); const l = s.latest; if (!l || !l.id) return;
+  runId = l.id; after = 0; lastFiles = ""; $("#feed").innerHTML = "";
+  await tick();
+  if (l.status === "running") { $("#pauseBtn").hidden = $("#stopBtn").hidden = false; if (!poll) poll = setInterval(tick, 1000); }
+  else if (l.status === "stalled" || l.status === "failed") {
+    post(`<span dir="auto">الـ run <bdi dir="ltr">${esc(l.id)}</bdi> واقف (${statusAr(l.status)})${l.stalled?.reason ? " — " + esc(l.stalled.reason) : ""}. الشغل اللي خلص محفوظ، دوس «كمّل من مكانه».</span>`, "sys");
+  }
+}
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { document.querySelectorAll(".tabs button,.tab").forEach(x => x.classList.remove("on")); b.classList.add("on"); $("#tab-" + b.dataset.tab).classList.add("on"); });
 function openSettings() { buildSettings(); $("#settings").showModal(); }
 $("#settingsBtn").onclick = openSettings;
@@ -140,6 +162,6 @@ $("#applyDefaultBtn").onclick = async () => {
   const keepOr = $("#orKey").value, keepNew = $("#newKeys").value; buildSettings(); $("#orKey").value = keepOr; $("#newKeys").value = keepNew;
   $("#modelsOut").textContent = "اتطبق الموديل الافتراضي على كل الوكلاء: " + cfg.defaultModel + ". اضغط حفظ + اختبار.";
 };
-loadCfg();
+loadCfg().then(restoreLastRun);
 // deep links: /#settings opens the settings screen, /#settings-test also runs the connection test
 if (location.hash.startsWith("#settings")) loadCfg().then(() => { buildSettings(); $("#settings").showModal(); if (location.hash === "#settings-test") test(); });
