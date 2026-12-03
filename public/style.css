@@ -69,3 +69,12 @@ html,body{max-width:100%;overflow-x:hidden}
   dialog select{max-width:50vw}.row{flex-wrap:wrap}
   #toast{inset-inline:8px;bottom:12px;flex-wrap:wrap}
 }
+
+/* mixed Arabic/English text: each run decides its own direction and never flips punctuation of its neighbours */
+.txt{unicode-bidi:plaintext;text-align:start}
+.bub .h{unicode-bidi:isolate}
+bdi,.tm{unicode-bidi:isolate}
+.tm{display:inline-block;direction:ltr}
+.thought,.file,.err,.sys{unicode-bidi:plaintext}
+.t span[dir=auto],.banner{unicode-bidi:plaintext}
+#files button{unicode-bidi:isolate;direction:ltr}

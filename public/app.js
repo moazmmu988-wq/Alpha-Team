@@ -12,14 +12,16 @@ const api = async (p, body) => {
 };
 function toast(msg, withSettings) {
   const t = $("#toast"); t.hidden = false;
-  t.innerHTML = `<span>${esc(msg)}</span>` + (withSettings ? '<button id="toastGo">افتح الإعدادات</button>' : '') + '<button id="toastX" class="ghost">×</button>';
+  t.innerHTML = `<span dir="auto">${esc(msg)}</span>` + (withSettings ? '<button id="toastGo">افتح الإعدادات</button>' : '') + '<button id="toastX" class="ghost">×</button>';
   $("#toastX").onclick = () => t.hidden = true;
   if (withSettings) $("#toastGo").onclick = () => { t.hidden = true; openSettings(); };
 }
 let cfg, agents = {}, runId = null, after = 0, poll = null, tested = false;
 const esc = s => String(s ?? "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 const nm = id => id === "user" ? "المستخدم" : id === "all" ? "الفريق كله" : id === "system" ? "النظام" : (agents[id]?.name || id);
-const hhmm = ts => new Date(ts).toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const hhmm = ts => new Date(ts).toLocaleTimeString("en-GB", { hour12: false }); // 24h Latin digits: no "م" fragment
+const tmSpan = ts => `<span class="tm" dir="ltr">${hhmm(ts)}</span>`;
+const bd = s => `<bdi>${esc(s)}</bdi>`;
 
 async function loadCfg() {
   cfg = await api("/api/config");
@@ -64,9 +66,9 @@ async function test() {
   const t = await api("/api/test", {});
   let h = "";
   if (!t.keys.length) h += '<div class="t bad">❌ مفيش مفتاح چيمناي متسجل</div>';
-  t.keys.forEach(k => h += `<div class="t ${k.ok ? "ok" : "bad"}">${k.warn ? "⏳" : k.ok ? "✅" : "❌"} مفتاح چيمناي #${k.index} <span dir="ltr">${esc(k.key)}</span> · موديل الاختبار: <span dir="ltr">${esc(k.model || "")}</span> — ${esc(k.message)}</div>`);
-  if (t.openrouter) h += `<div class="t ${t.openrouter.ok ? "ok" : "bad"}">${t.openrouter.ok ? "✅" : "❌"} OpenRouter — ${esc(t.openrouter.message)}</div>`;
-  t.agents.forEach(a => h += `<div class="t ${a.ok ? "ok" : "bad"}">${a.warn ? "⏳" : a.ok ? "✅" : "❌"} ${esc(a.name)} (${esc(a.role)}) · <span dir="ltr">${esc(a.model)}</span> — ${esc(a.message)}</div>`);
+  t.keys.forEach(k => h += `<div class="t ${k.ok ? "ok" : "bad"}">${k.warn ? "⏳" : k.ok ? "✅" : "❌"} مفتاح چيمناي #${k.index} <span dir="ltr">${esc(k.key)}</span> · موديل الاختبار: <span dir="ltr">${esc(k.model || "")}</span> — <span dir="auto">${esc(k.message)}</span></div>`);
+  if (t.openrouter) h += `<div class="t ${t.openrouter.ok ? "ok" : "bad"}">${t.openrouter.ok ? "✅" : "❌"} OpenRouter — <span dir="auto">${esc(t.openrouter.message)}</span></div>`;
+  t.agents.forEach(a => h += `<div class="t ${a.ok ? "ok" : "bad"}">${a.warn ? "⏳" : a.ok ? "✅" : "❌"} ${bd(a.name)} (${bd(a.role)}) · <bdi dir="ltr">${esc(a.model)}</bdi> — <span dir="auto">${esc(a.message)}</span></div>`);
   const bad = t.agents.filter(a => !a.ok), lim = t.agents.filter(a => a.warn);
   if (t.fixed?.length || t.notes?.length) h = `<div class="banner ok">${t.fixed?.length ? `⚠️ ${t.fixed.length} وكلاء اتصحح موديلهم (${t.fixed.map(f => f.name).join("، ")}). ` : ""}${(t.notes || []).map(esc).join(" · ")}</div>` + h;
   h = (t.allOk ? `<div class="banner ok">الفريق جاهز: ${t.agents.length - lim.length} وكيل ردوا بطلب حقيقي${lim.length ? ` و${lim.length} موديلهم موجود بس واصل حد الدقيقة (هيشتغلوا تاني لوحدهم)` : ""}. تقدر تبدأ.</div>` : `<div class="banner bad">الفريق مش جاهز. مش شغالين: ${bad.map(a => a.name).join("، ")}.</div>`) + h;
@@ -77,13 +79,13 @@ function render(ev) {
   const a = agents[ev.from || ev.agent];
   if (ev.type === "message") {
     const c = a ? a.color : "#8b91a3", em = a ? a.emoji : "👤";
-    const tags = (ev.kind ? esc(ev.kind) : "") + (ev.replyTo ? " · رد على " + ev.replyTo : "");
-    post(`<div class="av" style="background:${c}33">${em}</div><div class="bub" style="--c:${c}"><div class="h"><b>${esc(nm(ev.from))}</b> ← ${esc(nm(ev.to))} · ${tags}<span class="tm">${hhmm(ev.ts)}</span></div>${esc(ev.text)}${ev.expectsReply ? '<div class="q">⏳ مستني رد</div>' : ""}</div>`, "msg" + (ev.from === "user" ? " user" : ""));
-  } else if (ev.type === "thought") post(esc(`${nm(ev.agent)}: ${ev.text}`), "thought");
-  else if (ev.type === "file") post(`📄 ${esc(ev.name)} (${ev.size} حرف) · ${esc(nm(ev.agent))}`, "file");
-  else if (ev.type === "error") post(`❌ ${esc(ev.text)}`, "err");
+    const tags = (ev.kind || "") + (ev.replyTo ? " · رد على " + ev.replyTo : "");
+    post(`<div class="av" style="background:${c}33">${em}</div><div class="bub" style="--c:${c}"><div class="h"><b>${bd(nm(ev.from))}</b> ← ${bd(nm(ev.to))} · ${bd(tags)} · ${tmSpan(ev.ts)}</div><div class="txt" dir="auto">${esc(ev.text)}</div>${ev.expectsReply ? '<div class="q">⏳ مستني رد</div>' : ""}</div>`, "msg" + (ev.from === "user" ? " user" : ""));
+  } else if (ev.type === "thought") post(`${bd(nm(ev.agent))}: <span dir="auto">${esc(ev.text)}</span>`, "thought");
+  else if (ev.type === "file") post(`📄 <bdi dir="ltr">${esc(ev.name)}</bdi> (${ev.size} حرف) · ${bd(nm(ev.agent))}`, "file");
+  else if (ev.type === "error") post(`❌ <span dir="auto">${esc(ev.text)}</span>`, "err");
   else if (ev.type === "work") { const el = $("#ag-" + ev.agent); if (el) { const on = ev.text === "thinking"; el.classList.toggle("work", on); el.querySelector("small").textContent = on ? "بيفكر…" : agents[ev.agent].role; } }
-  else if (ev.type === "status") post(esc(ev.text) + " · " + hhmm(ev.ts), "sys");
+  else if (ev.type === "status") post(`<span dir="auto">${esc(ev.text)}</span> · ${tmSpan(ev.ts)}`, "sys");
 }
 let lastFiles = "";
 async function tick() {
@@ -100,7 +102,7 @@ const statusAr = (s, p) => p ? "موقوف مؤقتاً" : ({ running: "الفر
 // Preview is served from "localhost" when the UI is on 127.0.0.1 (and vice versa) so generated code runs in a different origin from the settings API.
 function previewUrl() { const alt = location.hostname === "127.0.0.1" ? "localhost" : "127.0.0.1"; return `${location.protocol}//${alt}:${location.port}/preview/${runId}/index.html`; }
 function renderFiles(list) {
-  $("#files").innerHTML = ""; list.forEach(n => { const b = document.createElement("button"); b.textContent = n; b.onclick = async () => { $("#fileView").textContent = await (await fetch(`/preview/${runId}/${n}`)).text(); }; $("#files").append(b); });
+  $("#files").innerHTML = ""; list.forEach(n => { const b = document.createElement("button"); b.textContent = n; b.dir = "ltr"; b.onclick = async () => { $("#fileView").textContent = await (await fetch(`/preview/${runId}/${n}`)).text(); }; $("#files").append(b); });
 }
 $("#composer").onsubmit = async e => {
   e.preventDefault(); const p = $("#prompt").value.trim(); if (!p) return;
@@ -108,7 +110,7 @@ $("#composer").onsubmit = async e => {
   if (r.error) {
     const blocked = r.httpStatus === 409;
     const msg = blocked ? "مش هينفع تبدأ قبل ما اختبار الاتصال ينجح لكل الوكلاء." : "فشل بدء الفريق: " + r.error;
-    post(`❌ ${esc(msg)}${blocked ? "" : ""}`, "err"); toast(msg, blocked); return;
+    post(`❌ <span dir="auto">${esc(msg)}</span>`, "err"); toast(msg, blocked); return;
   }
   $("#prompt").value = ""; $("#feed").innerHTML = ""; after = 0; lastFiles = ""; runId = r.id;
   $("#pauseBtn").hidden = $("#stopBtn").hidden = false;
