@@ -41,3 +41,8 @@ dialog{max-height:90vh;overflow:auto}menu{display:flex;gap:8px;padding:0;margin:
 .t{display:flex;gap:8px;align-items:flex-start;margin:4px 0;font-size:13px;padding:6px 8px;border-radius:8px;background:var(--bg)}.t.ok{border-inline-start:3px solid #22c55e}.t.bad{border-inline-start:3px solid #ef4444}
 .banner{padding:10px;border-radius:8px;margin:8px 0;font-size:14px}.banner.ok{background:#052e16;color:#86efac}.banner.bad{background:#450a0a;color:#fca5a5}
 .bub .h .tm{margin-inline-start:6px;opacity:.7}.q{font-size:11px;color:#fbbf24}.sys{color:var(--mut);font-size:12px;text-align:center}
+
+.status{cursor:pointer}
+#toast{position:fixed;bottom:84px;inset-inline:12px;margin:auto;max-width:520px;background:#450a0a;color:#fecaca;border:1px solid #991b1b;border-radius:12px;padding:12px;z-index:50;display:flex;gap:10px;align-items:center;justify-content:space-between;font-size:14px}
+#toast[hidden]{display:none}
+#logOut{max-height:60vh;overflow:auto;background:var(--bg);border-radius:8px;white-space:pre-wrap;font-size:11px}

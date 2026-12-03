@@ -6,6 +6,10 @@ const PORT = +process.env.PORT || 8787;
 const HOST = process.env.HOST || "127.0.0.1";
 const GEMINI_BASE = process.env.GEMINI_BASE || "https://generativelanguage.googleapis.com";
 const OPENROUTER_BASE = process.env.OPENROUTER_BASE || "https://openrouter.ai/api";
+// In-memory log ring (last 300 lines), also printed to the terminal. Shown in the UI via the "سجل" button.
+const LOGS = [];
+function log(...a) { const line = new Date().toLocaleTimeString("en-GB") + " " + a.map(x => typeof x === "string" ? x : JSON.stringify(x)).join(" "); LOGS.push(line); if (LOGS.length > 300) LOGS.shift(); console.log(line); }
+global.alphaLog = log;
 const CFG_FILE = path.join(__dirname, "config.json");
 const PUB = path.join(__dirname, "public");
 const MODELS = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.6-flash", "gemini:gemini-3.8-flash", "gemini:gemini-3-flash-preview", "gemini:gemini-3.1-pro-preview",
@@ -50,7 +54,7 @@ async function callGemini(key, model, system, history, json = true) {
     method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": key }, body: JSON.stringify(body)
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new ApiError(r.status, j.error?.message || r.statusText, r.status === 429 ? retrySecs(j, r) : undefined);
+  if (!r.ok) { log(`gemini ${model} key ${mask(key)} -> ${r.status}: ${String(j.error?.message || r.statusText).slice(0, 160)}`); throw new ApiError(r.status, j.error?.message || r.statusText, r.status === 429 ? retrySecs(j, r) : undefined); }
   const t = j.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") || "";
   if (!t) throw new ApiError(502, "empty response: " + (j.candidates?.[0]?.finishReason || j.promptFeedback?.blockReason || "unknown"));
   return t;
@@ -217,6 +221,7 @@ const cfgHash = c => JSON.stringify([c.geminiKeys, c.openrouterKey, c.defaultMod
 http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://x");
+    if (url.pathname.startsWith("/api/") && !/\/events$|^\/api\/logs$/.test(url.pathname)) { const t0 = Date.now(); res.on("finish", () => log(`${req.method} ${url.pathname} -> ${res.statusCode} (${Date.now() - t0}ms)`)); }
     if (url.pathname.startsWith("/api/")) {
       const cfg = loadCfg();
       if (req.method !== "GET" && req.headers["x-alpha"] !== "1") return send(res, 403, { error: "missing x-alpha header" });
@@ -246,6 +251,7 @@ http.createServer(async (req, res) => {
         } catch (e) { out.errors.push("OpenRouter: " + e.message); }
         return send(res, 200, out);
       }
+      if (url.pathname === "/api/logs" && req.method === "GET") { const n = Math.min(300, +url.searchParams.get("n") || 50); return send(res, 200, { lines: LOGS.slice(-n) }); }
       if (url.pathname === "/api/state") return send(res, 200, { tested: !!(lastTest && lastTest.ok && lastTest.hash === cfgHash(cfg)) });
       if (url.pathname === "/api/run" && req.method === "POST") {
         if (!(lastTest && lastTest.ok && lastTest.hash === cfgHash(cfg))) return send(res, 409, { error: "اعمل اختبار الاتصال الأول وخليه ينجح لكل الوكلاء" });
@@ -275,6 +281,6 @@ http.createServer(async (req, res) => {
     if (!f.startsWith(PUB) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); return res.end("Not found"); }
     res.writeHead(200, { "content-type": MIME[path.extname(f)] || "application/octet-stream", "cache-control": "no-store" });
     fs.createReadStream(f).pipe(res);
-  } catch (e) { send(res, 500, { error: String(e.message || e) }); }
-}).listen(PORT, HOST, () => console.log(`Alpha Team شغال: http://${HOST === "0.0.0.0" ? "127.0.0.1" : HOST}:${PORT}`));
+  } catch (e) { log("server error: " + (e.stack || e).toString().slice(0, 300)); send(res, 500, { error: String(e.message || e) }); }
+}).listen(PORT, HOST, () => log(`Alpha Team شغال: http://${HOST === "0.0.0.0" ? "127.0.0.1" : HOST}:${PORT}`));
 

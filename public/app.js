@@ -1,6 +1,21 @@
 const $ = s => document.querySelector(s);
 const H = { "content-type": "application/json", "x-alpha": "1" };
-const api = (p, body) => fetch(p, body === undefined ? {} : { method: "POST", headers: H, body: JSON.stringify(body) }).then(r => r.json());
+const api = async (p, body) => {
+  try {
+    const r = await fetch(p, body === undefined ? {} : { method: "POST", headers: H, body: JSON.stringify(body) });
+    const txt = await r.text(); let j;
+    try { j = JSON.parse(txt); } catch { j = { error: `رد غير مفهوم من السيرفر (HTTP ${r.status}): ${txt.slice(0, 120)}` }; }
+    if (!r.ok && !j.error) j.error = `HTTP ${r.status}`;
+    if (!r.ok) j.httpStatus = r.status;
+    return j;
+  } catch (e) { return { error: `مفيش اتصال بالسيرفر (${e.message}). تأكد إن node server.js شغال في تيرمكس.`, httpStatus: 0 }; }
+};
+function toast(msg, withSettings) {
+  const t = $("#toast"); t.hidden = false;
+  t.innerHTML = `<span>${esc(msg)}</span>` + (withSettings ? '<button id="toastGo">افتح الإعدادات</button>' : '') + '<button id="toastX" class="ghost">×</button>';
+  $("#toastX").onclick = () => t.hidden = true;
+  if (withSettings) $("#toastGo").onclick = () => { t.hidden = true; openSettings(); };
+}
 let cfg, agents = {}, runId = null, after = 0, poll = null, tested = false;
 const esc = s => String(s ?? "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 const nm = id => id === "user" ? "المستخدم" : id === "all" ? "الفريق كله" : id === "system" ? "النظام" : (agents[id]?.name || id);
@@ -8,6 +23,7 @@ const hhmm = ts => new Date(ts).toLocaleTimeString("ar-EG", { hour: "2-digit", m
 
 async function loadCfg() {
   cfg = await api("/api/config");
+  if (cfg.error) { post(`❌ ${esc(cfg.error)}`, "err"); toast(cfg.error, false); return; }
   cfg.agents.forEach(a => agents[a.id] = a);
   $("#roster").innerHTML = cfg.agents.map(a => `<div class="ag" id="ag-${a.id}" style="--c:${a.color}"><div class="av" style="background:${a.color}33">${a.emoji}</div><div><b>${a.name}</b><small>${a.role}</small></div></div>`).join("");
   tested = (await api("/api/state")).tested;
@@ -16,7 +32,7 @@ async function loadCfg() {
 function updateStatus() {
   const n = cfg.geminiKeys.length;
   $("#status").textContent = tested ? "✅ الاتصال اتختبر ونجح لكل الوكلاء" : (n || cfg.openrouterSet ? "⚠️ لازم تعمل اختبار الاتصال (الإعدادات ← حفظ + اختبار)" : "⚠️ ضيف مفتاح چيمناي من الإعدادات الأول");
-  $("#go").disabled = !tested;
+  // start button stays enabled on purpose: a blocked start must explain itself, never fail silently
 }
 function buildSettings() {
   $("#savedKeys").innerHTML = cfg.geminiKeys.map((k, i) => `<label class="row"><span dir="ltr">${i + 1}. ${esc(k)}</span><span><input type="checkbox" class="keep" value="${i + 1}" checked style="width:auto"> إبقاء</span></label>`).join("") || '<div class="hint">مفيش مفاتيح محفوظة</div>';
@@ -72,12 +88,13 @@ function render(ev) {
 let lastFiles = "";
 async function tick() {
   const r = await api(`/api/run/${runId}/events?after=${after}`);
-  if (r.error) return;
+  if (r.error) { if (!tick.shown) { tick.shown = true; post(`❌ مشكلة في متابعة الفريق: ${esc(r.error)}`, "err"); } return; }
+  tick.shown = false;
   r.events.forEach(render); after += r.events.length;
   if (r.files.join() !== lastFiles) { lastFiles = r.files.join(); renderFiles(r.files); if (r.files.includes("index.html")) { $("#frame").src = previewUrl(); } }
   $("#pauseBtn").textContent = r.paused ? "▶ كمّل" : "⏸ وقف";
   $("#status").textContent = `${statusAr(r.status, r.paused)} · أدوار: ${r.turns}`;
-  if (r.status !== "running") { clearInterval(poll); poll = null; $("#go").disabled = !tested; $("#pauseBtn").hidden = $("#stopBtn").hidden = true; if (r.files.includes("index.html")) $("#frame").src = previewUrl() + "?t=" + Date.now(); }
+  if (r.status !== "running") { clearInterval(poll); poll = null; $("#pauseBtn").hidden = $("#stopBtn").hidden = true; if (r.files.includes("index.html")) $("#frame").src = previewUrl() + "?t=" + Date.now(); }
 }
 const statusAr = (s, p) => p ? "موقوف مؤقتاً" : ({ running: "الفريق شغال", done: "خلص", failed: "فشل (شوف الخطأ فوق)", stopped: "اتوقف" }[s] || s);
 // Preview is served from "localhost" when the UI is on 127.0.0.1 (and vice versa) so generated code runs in a different origin from the settings API.
@@ -88,15 +105,24 @@ function renderFiles(list) {
 $("#composer").onsubmit = async e => {
   e.preventDefault(); const p = $("#prompt").value.trim(); if (!p) return;
   const r = await api("/api/run", { prompt: p });
-  if (r.error) { post(`❌ ${esc(r.error)}`, "err"); return; }
-  $("#prompt").value = ""; $("#go").disabled = true; $("#feed").innerHTML = ""; after = 0; lastFiles = ""; runId = r.id;
+  if (r.error) {
+    const blocked = r.httpStatus === 409;
+    const msg = blocked ? "مش هينفع تبدأ قبل ما اختبار الاتصال ينجح لكل الوكلاء." : "فشل بدء الفريق: " + r.error;
+    post(`❌ ${esc(msg)}${blocked ? "" : ""}`, "err"); toast(msg, blocked); return;
+  }
+  $("#prompt").value = ""; $("#feed").innerHTML = ""; after = 0; lastFiles = ""; runId = r.id;
   $("#pauseBtn").hidden = $("#stopBtn").hidden = false;
   poll = setInterval(tick, 1000); tick();
 };
 $("#pauseBtn").onclick = async () => { const paused = $("#pauseBtn").textContent.includes("كمّل"); await api(`/api/run/${runId}/${paused ? "resume" : "pause"}`, {}); };
 $("#stopBtn").onclick = () => api(`/api/run/${runId}/stop`, {});
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { document.querySelectorAll(".tabs button,.tab").forEach(x => x.classList.remove("on")); b.classList.add("on"); $("#tab-" + b.dataset.tab).classList.add("on"); });
-$("#settingsBtn").onclick = () => { buildSettings(); $("#settings").showModal(); };
+function openSettings() { buildSettings(); $("#settings").showModal(); }
+$("#settingsBtn").onclick = openSettings;
+$("#status").onclick = openSettings;
+$("#status").onkeydown = e => { if (e.key === "Enter") openSettings(); };
+async function showLogs() { const r = await api("/api/logs?n=50"); $("#logOut").textContent = r.error ? r.error : (r.lines.join("\n") || "(فاضي)"); $("#logs").showModal(); }
+$("#logsBtn").onclick = showLogs; $("#logRefresh").onclick = showLogs; $("#logClose").onclick = () => $("#logs").close();
 $("#closeSettings").onclick = () => $("#settings").close();
 $("#saveBtn").onclick = async () => { await save(); const f = window.lastFix || {}; $("#testOut").innerHTML = (f.fixed?.length ? `<div class="banner ok">⚠️ ${f.fixed.length} وكلاء اتصحح موديلهم (${f.fixed.map(x => x.name).join("، ")})</div>` : "") + (f.notes?.length ? `<div class="banner ok">${f.notes.map(esc).join(" · ")}</div>` : "") + '<div class="banner bad">اتحفظ. لسه لازم تختبر الاتصال قبل ما تبدأ.</div>'; };
 $("#testBtn").onclick = test;

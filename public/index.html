@@ -9,7 +9,7 @@
 <body>
 <header>
   <div class="brand">⚡ Alpha Team</div>
-  <div id="status" class="status"></div>
+  <div id="status" class="status" role="button" tabindex="0" title="افتح الإعدادات"></div><button id="logsBtn" class="ghost">📜 سجل</button>
   <button id="pauseBtn" class="ghost" hidden>⏸ وقف</button><button id="stopBtn" class="ghost" hidden>⏹ إنهاء</button><button id="settingsBtn" class="ghost">⚙️ الإعدادات</button>
 </header>
 <main>
@@ -27,6 +27,8 @@
     <div id="tab-files" class="tab"><div id="files"></div><pre id="fileView"></pre></div>
   </section>
 </main>
+<dialog id="logs"><h3>سجل السيرفر (آخر 50 سطر)</h3><pre id="logOut"></pre><menu><button id="logRefresh">تحديث</button><button id="logClose" class="ghost">إغلاق</button></menu></dialog>
+<div id="toast" hidden></div>
 <dialog id="settings">
   <h3>الإعدادات</h3>
   <p class="hint">المفاتيح بتتخزن في ملف config.json جنب السيرفر على التليفون بس، ومبتتبعتش لأي حد غير Google/OpenRouter.</p>

@@ -154,6 +154,7 @@ Tool rules:
     }
     emit(run, { type: "work", agent: agent.id, text: "idle" });
     if (!res) {
+      global.alphaLog && global.alphaLog(`run ${run.id} ${agent.name} failed: ${explain(lastErr)}`.slice(0, 300));
       emit(run, { type: "error", agent: agent.id, text: `${agent.name} (${agent.role}) فشل: ${explain(lastErr)}`, status: lastErr.status });
       if (agent.id === "lead") { finish(run, "failed"); return; }
       run.inbox.lead.push({ id: "sys", from: "system", kind: "error", text: `${agent.name}'s model call failed (${explain(lastErr)}). Their work was NOT done; reassign or continue without it.` });
