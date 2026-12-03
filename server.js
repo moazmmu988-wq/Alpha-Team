@@ -111,7 +111,7 @@ async function runTest(cfg) {
     const spec = modelFor(cfg, a.id);
     const row = { id: a.id, name: a.name, role: a.role, model: spec };
     try {
-      if (parseSpec(spec)[0] === "gemini" && !good.length) throw new ApiError(0, cfg.geminiKeys.length ? "كل مفاتيح چيمناي فشلت في الاختبار" : "مفيش مفتاح چيمناي متسجل");
+      if (parseSpec(spec)[0] === "gemini" && !good.length) { const f = out.keys.find(k => k && !k.ok); throw new ApiError(0, f ? `كل مفاتيح چيمناي فشلت. أول خطأ: ${f.message}` : "مفيش مفتاح چيمناي متسجل"); };
       await callModel(cfg, spec, "", ping, idx, false, parseSpec(spec)[0] === "gemini" ? good : null);
       out.agents.push({ ...row, ok: true, message: "شغال" });
     } catch (e) { out.agents.push({ ...row, ok: false, status: e.status, message: explain(e) }); }
