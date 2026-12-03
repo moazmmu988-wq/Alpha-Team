@@ -1,1 +1,1 @@
-{ "name": "alpha-team", "private": true, "type": "module", "scripts": { "deploy": "wrangler deploy", "dev": "wrangler dev" }, "devDependencies": { "wrangler": "^4" } }
+{ "name": "alpha-team", "version": "1.0.0", "private": true, "description": "Atoms-style AI team, local server, zero dependencies", "scripts": { "start": "node server.js" } }

@@ -1,9 +1,35 @@
-# Alpha Team
+# Alpha Team: فريق وكلاء ذكاء اصطناعي على موبايلك
 
-Atoms-style multi-agent team (Team Lead + 7 specialists) that builds a product from one prompt.
-Runs on Cloudflare Workers. The browser orchestrates turns; the Worker makes one model call per turn.
+سيرفر صغير (Node.js بدون أي باكدجات) بيشغّل قائد فريق + 7 متخصصين. الوكلاء بيبعتوا رسايل لبعض فعلاً عبر قناة رسائل (send_message / ask)، وكل رد بيعدّي على الموديل. القناة بتتسجل في `data/runs/<id>/bus.jsonl` وبتظهر في الواجهة لايف.
 
-- Roster and prompts: `src/agents.js`
-- Models: `MODEL_MAP` (JSON, agent id to `gemini:<model>` or `openrouter:<model>`) and `DEFAULT_MODEL` vars
-- Secrets: `GEMINI_KEYS` (comma separated, more keys = more quota), `OPENROUTER_API_KEY`
-- Deploy: `npm i && npx wrangler deploy`
+## التشغيل على أندرويد (Termux، من غير روت)
+
+1. نزّل Termux من **F-Droid** (مش من Play Store، نسخته قديمة): https://f-droid.org/packages/com.termux/
+2. افتح Termux واكتب:
+   ```
+   pkg update -y && pkg install -y nodejs git
+   ```
+3. نزّل المشروع:
+   ```
+   git clone https://github.com/moazmmu988-wq/Alpha-Team.git
+   cd Alpha-Team
+   ```
+4. شغّل السيرفر (أمر واحد):
+   ```
+   node server.js
+   ```
+   هتشوف: `Alpha Team شغال: http://127.0.0.1:8787`
+5. افتح المتصفح على التليفون واكتب: `http://127.0.0.1:8787`
+6. اضغط **⚙️ الإعدادات**: الصق مفتاح/مفاتيح چيمناي (من aistudio.google.com/apikey)، ومفتاح OpenRouter لو عايز (اختياري)، واختار موديل لكل وكيل.
+7. اضغط **حفظ + اختبار الاتصال**. لازم كل وكيل يطلع ✅. لو أي واحد ❌ هتشوف اسمه وكود الخطأ (401/403 مفتاح مرفوض، 429 الكوتا خلصت، 404 موديل غلط).
+8. بعد نجاح الاختبار بس، زرار "ابدأ الفريق" بيشتغل. اكتب فكرة المنتج واتفرج على الفريق.
+
+نصايح: خلي Termux شغال في الخلفية (`termux-wake-lock` أو من إشعار Termux اضغط Acquire wakelock) وإلا أندرويد هيقفل السيرفر. لإيقاف السيرفر: Ctrl+C. لتغيير البورت: `PORT=9000 node server.js`.
+
+لو عايز تفتحه من كمبيوتر على نفس الواي فاي: `HOST=0.0.0.0 node server.js` (متعملهاش على شبكة عامة، أي حد على الشبكة هيقدر يدخل).
+
+## الأمان والمفاتيح
+المفاتيح بتتخزن في `config.json` جنب السيرفر (صلاحية ملف خاصة)، وهو في `.gitignore` فمبيترفعش على جيتهب. المنتج اللي الفريق بيبنيه بيتعرض على `localhost` بدل `127.0.0.1` (أصل مختلف) عشان كوده ميقدرش يوصل لإعداداتك.
+
+## تعديل الفريق
+`agents.js`: الأسماء والشخصيات والـ system prompts. الموديلات من الإعدادات.

@@ -10,7 +10,7 @@
 <header>
   <div class="brand">⚡ Alpha Team</div>
   <div id="status" class="status"></div>
-  <button id="settingsBtn" class="ghost">⚙️ الموديلات</button>
+  <button id="pauseBtn" class="ghost" hidden>⏸ وقف</button><button id="stopBtn" class="ghost" hidden>⏹ إنهاء</button><button id="settingsBtn" class="ghost">⚙️ الإعدادات</button>
 </header>
 <main>
   <aside id="roster"></aside>
@@ -23,11 +23,24 @@
   </section>
   <section class="side">
     <div class="tabs"><button data-tab="preview" class="on">معاينة</button><button data-tab="files">الملفات</button></div>
-    <div id="tab-preview" class="tab on"><iframe id="frame" sandbox="allow-scripts allow-forms allow-modals"></iframe></div>
+    <div id="tab-preview" class="tab on"><iframe id="frame" sandbox="allow-scripts allow-forms allow-modals allow-same-origin"></iframe></div>
     <div id="tab-files" class="tab"><div id="files"></div><pre id="fileView"></pre></div>
   </section>
 </main>
-<dialog id="settings"><h3>اختيار موديل لكل عضو</h3><div id="modelList"></div><menu><button id="closeSettings">تمام</button></menu></dialog>
+<dialog id="settings">
+  <h3>الإعدادات</h3>
+  <p class="hint">المفاتيح بتتخزن في ملف config.json جنب السيرفر على التليفون بس، ومبتتبعتش لأي حد غير Google/OpenRouter.</p>
+  <h4>مفاتيح چيمناي (واحد في كل سطر)</h4>
+  <div id="savedKeys"></div>
+  <textarea id="newKeys" rows="3" dir="ltr" placeholder="الصق مفاتيح جديدة هنا، كل مفتاح في سطر"></textarea>
+  <h4>مفتاح OpenRouter (اختياري)</h4>
+  <input id="orKey" dir="ltr" type="password" placeholder="sk-or-...">
+  <div id="orSaved" class="hint"></div>
+  <h4>الموديل الافتراضي</h4><select id="defModel"></select>
+  <h4>موديل كل وكيل</h4><div id="modelList"></div>
+  <menu><button id="saveBtn">حفظ</button><button id="testBtn" class="ghost">حفظ + اختبار الاتصال</button><button id="closeSettings" class="ghost">إغلاق</button></menu>
+  <div id="testOut"></div>
+</dialog>
 <script src="app.js"></script>
 </body>
 </html>

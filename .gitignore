@@ -1,3 +1,4 @@
 node_modules
-.wrangler
+config.json
+data
 .dev.vars
