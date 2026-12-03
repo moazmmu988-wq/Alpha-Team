@@ -38,7 +38,7 @@ function buildSettings() {
   $("#savedKeys").innerHTML = cfg.geminiKeys.map((k, i) => `<label class="row"><span dir="ltr">${i + 1}. ${esc(k)}</span><span><input type="checkbox" class="keep" value="${i + 1}" checked style="width:auto"> إبقاء</span></label>`).join("") || '<div class="hint">مفيش مفاتيح محفوظة</div>';
   $("#orSaved").textContent = cfg.openrouterSet ? `محفوظ: ${cfg.openrouterMasked} (سيبه فاضي عشان يفضل زي ما هو)` : "";
   const all = [...new Set([...cfg.modelChoices, ...(window.liveModels || [])])];
-  $("#defModel").innerHTML = all.map(m => `<option>${m}</option>`).join(""); $("#defModel").value = cfg.defaultModel;
+  $("#defModel").innerHTML = [...new Set([cfg.defaultModel, ...all])].map(m => `<option>${m}</option>`).join(""); $("#defModel").value = cfg.defaultModel;
   $("#modelList").innerHTML = "";
   cfg.agents.forEach(a => {
     const row = document.createElement("div"); row.className = "row"; row.innerHTML = `<span>${a.emoji} ${a.name}</span>`;
