@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Alpha Team — فريق وكلاء الذكاء الاصطناعي</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">⚡ Alpha Team</div>
+  <div id="status" class="status"></div>
+  <button id="settingsBtn" class="ghost">⚙️ الموديلات</button>
+</header>
+<main>
+  <aside id="roster"></aside>
+  <section class="center">
+    <div id="feed"></div>
+    <form id="composer">
+      <textarea id="prompt" rows="2" placeholder="اوصف المنتج اللي عايز الفريق يبنيه… مثال: موقع لحجز مواعيد عيادة أسنان"></textarea>
+      <button id="go" type="submit">ابدأ الفريق</button>
+    </form>
+  </section>
+  <section class="side">
+    <div class="tabs"><button data-tab="preview" class="on">معاينة</button><button data-tab="files">الملفات</button></div>
+    <div id="tab-preview" class="tab on"><iframe id="frame" sandbox="allow-scripts allow-forms allow-modals"></iframe></div>
+    <div id="tab-files" class="tab"><div id="files"></div><pre id="fileView"></pre></div>
+  </section>
+</main>
+<dialog id="settings"><h3>اختيار موديل لكل عضو</h3><div id="modelList"></div><menu><button id="closeSettings">تمام</button></menu></dialog>
+<script src="app.js"></script>
+</body>
+</html>
