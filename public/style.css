@@ -48,7 +48,8 @@ dialog{max-height:90vh;overflow:auto}menu{display:flex;gap:8px;padding:0;margin:
 
 html,body{max-width:100%;overflow-x:hidden}
 .bub{overflow-wrap:anywhere;word-break:break-word;min-width:0}.msg{min-width:0}
-@media(max-width:900px){
+/* 1024px also covers Chrome's "desktop site" mode (~980 CSS px), so a phone never gets the 3-column layout */
+@media(max-width:1024px){
   body{height:auto;min-height:100dvh}
   header{flex-wrap:wrap;gap:8px;padding:8px 10px}
   .brand{font-size:16px;order:1}

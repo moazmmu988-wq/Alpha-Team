@@ -1,6 +1,9 @@
 // Alpha Team local server. Zero dependencies. Needs Node 18+.
 // Run: node server.js   then open http://127.0.0.1:8787
 const http = require("http"), fs = require("fs"), path = require("path");
+const { execSync } = require("child_process");
+// Which code is actually running here (short git sha of this checkout, "dev" if there is no git).
+const BUILD = (() => { try { return execSync("git rev-parse --short HEAD", { cwd: __dirname, timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim() || "dev"; } catch { return "dev"; } })();
 const AGENTS = require("./agents.js");
 const PORT = +process.env.PORT || 8787;
 const HOST = process.env.HOST || "127.0.0.1";
@@ -253,7 +256,17 @@ http.createServer(async (req, res) => {
         return send(res, 200, out);
       }
       if (url.pathname === "/api/logs" && req.method === "GET") { const n = Math.min(300, +url.searchParams.get("n") || 50); return send(res, 200, { lines: LOGS.slice(-n) }); }
-      if (url.pathname === "/api/state") { const lr = engine.latest(); return send(res, 200, { tested: !!(lastTest && lastTest.ok && lastTest.hash === cfgHash(cfg)), latest: lr ? { id: lr.id, status: lr.status, turns: lr.turns, prompt: String(lr.prompt || "").slice(0, 120), stalled: lr.stalled || null } : null }); }
+      if (url.pathname === "/api/version" && req.method === "GET") {
+        let remote = null, err = BUILD === "dev" ? "مفيش معلومات git في مجلد السيرفر، فمش عارف نسختك" : null;
+        if (!err) try {
+          const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 5000);
+          const r = await fetch("https://api.github.com/repos/moazmmu988-wq/Alpha-Team/commits/main", { headers: { "user-agent": "alpha-team", accept: "application/vnd.github+json" }, signal: ctl.signal });
+          clearTimeout(to);
+          const j = await r.json().catch(() => ({})); remote = j.sha || null; if (!remote) err = "رد غير متوقع من GitHub";
+        } catch (e) { err = "مش قادر أوصل GitHub: " + e.message; }
+        return send(res, 200, { build: BUILD, remote, upToDate: !!(remote && String(remote).startsWith(BUILD)), error: err });
+      }
+      if (url.pathname === "/api/state") { const lr = engine.latest(); return send(res, 200, { build: BUILD, tested: !!(lastTest && lastTest.ok && lastTest.hash === cfgHash(cfg)), latest: lr ? { id: lr.id, status: lr.status, turns: lr.turns, prompt: String(lr.prompt || "").slice(0, 120), stalled: lr.stalled || null } : null }); }
       if (url.pathname === "/api/runs" && req.method === "GET") return send(res, 200, { runs: engine.list() });
       if (url.pathname === "/api/run" && req.method === "POST") {
         if (!(lastTest && lastTest.ok && lastTest.hash === cfgHash(cfg))) return send(res, 409, { error: "اعمل اختبار الاتصال الأول وخليه ينجح لكل الوكلاء" });
@@ -287,5 +300,5 @@ http.createServer(async (req, res) => {
     res.writeHead(200, { "content-type": MIME[path.extname(f)] || "application/octet-stream", "cache-control": "no-store" });
     fs.createReadStream(f).pipe(res);
   } catch (e) { log("server error: " + (e.stack || e).toString().slice(0, 300)); send(res, 500, { error: String(e.message || e) }); }
-}).listen(PORT, HOST, () => log(`Alpha Team شغال: http://${HOST === "0.0.0.0" ? "127.0.0.1" : HOST}:${PORT}`));
+}).listen(PORT, HOST, () => log(`Alpha Team شغال: http://${HOST === "0.0.0.0" ? "127.0.0.1" : HOST}:${PORT} · نسخة ${BUILD}`));
 

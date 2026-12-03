@@ -143,6 +143,14 @@ async function restoreLastRun() {
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { document.querySelectorAll(".tabs button,.tab").forEach(x => x.classList.remove("on")); b.classList.add("on"); $("#tab-" + b.dataset.tab).classList.add("on"); });
 function openSettings() { buildSettings(); $("#settings").showModal(); }
 $("#settingsBtn").onclick = openSettings;
+async function loadBuild() { const s = await api("/api/state"); const el = $("#buildLbl"); if (el && s.build) el.textContent = s.build; }
+loadBuild();
+$("#updBtn").onclick = async () => {
+  const out = $("#updOut"); out.textContent = "بيتحقق…";
+  const v = await api("/api/version");
+  if (v.error) { out.textContent = v.error; return; }
+  out.textContent = v.upToDate ? `انت على آخر إصدار (${v.build}).` : `في تحديث على GitHub (${String(v.remote).slice(0, 7)}). اعمل git pull وأعد تشغيل السيرفر.`;
+};
 $("#status").onclick = openSettings;
 $("#status").onkeydown = e => { if (e.key === "Enter") openSettings(); };
 async function showLogs() { const r = await api("/api/logs?n=50"); $("#logOut").textContent = r.error ? r.error : (r.lines.join("\n") || "(فاضي)"); $("#logs").showModal(); }
