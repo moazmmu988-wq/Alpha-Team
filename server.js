@@ -8,12 +8,21 @@ const GEMINI_BASE = process.env.GEMINI_BASE || "https://generativelanguage.googl
 const OPENROUTER_BASE = process.env.OPENROUTER_BASE || "https://openrouter.ai/api";
 const CFG_FILE = path.join(__dirname, "config.json");
 const PUB = path.join(__dirname, "public");
-const MODELS = ["gemini:gemini-2.5-flash", "gemini:gemini-2.5-pro", "gemini:gemini-2.0-flash",
-  "openrouter:anthropic/claude-sonnet-4.5", "openrouter:openai/gpt-5", "openrouter:google/gemini-2.5-pro", "openrouter:deepseek/deepseek-chat-v3.1"];
+const MODELS = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.6-flash", "gemini:gemini-3.8-flash", "gemini:gemini-3-flash-preview", "gemini:gemini-3.1-pro-preview",
+  "gemini:gemini-4-hydrogen", "gemini:gemini-4-neon", "gemini:gemini-4-carbon",
+  "openrouter:anthropic/claude-sonnet-5.5", "openrouter:openai/gpt-6-sol", "openrouter:google/gemini-4-hydrogen", "openrouter:deepseek/deepseek-v4.1-flash", "openrouter:x-ai/grok-4.7"];
+const DEFAULT_MODEL = "gemini:gemini-3.5-flash-lite";
+// Old names Google retired (2.5 family: "no longer available to new users", 2.0) are migrated on load.
+const MIGRATE = { "gemini:gemini-2.5-flash": DEFAULT_MODEL, "gemini:gemini-2.5-flash-lite": DEFAULT_MODEL, "gemini:gemini-2.0-flash": DEFAULT_MODEL, "gemini:gemini-2.5-pro": "gemini:gemini-3.8-flash",
+  "openrouter:anthropic/claude-sonnet-4.5": "openrouter:anthropic/claude-sonnet-5.5", "openrouter:openai/gpt-5": "openrouter:openai/gpt-6-sol", "openrouter:google/gemini-2.5-pro": "openrouter:google/gemini-4-hydrogen", "openrouter:deepseek/deepseek-chat-v3.1": "openrouter:deepseek/deepseek-v4.1-flash" };
 
 function loadCfg() {
-  try { const c = JSON.parse(fs.readFileSync(CFG_FILE, "utf8")); return { geminiKeys: [], openrouterKey: "", defaultModel: "gemini:gemini-2.5-flash", models: {}, ...c }; }
-  catch { return { geminiKeys: [], openrouterKey: "", defaultModel: "gemini:gemini-2.5-flash", models: {}, concurrency: 3 }; }
+  let c = {};
+  try { c = JSON.parse(fs.readFileSync(CFG_FILE, "utf8")); } catch {}
+  c = { geminiKeys: [], openrouterKey: "", defaultModel: DEFAULT_MODEL, models: {}, concurrency: 3, ...c };
+  c.defaultModel = MIGRATE[c.defaultModel] || c.defaultModel;
+  c.models = Object.fromEntries(Object.entries(c.models || {}).map(([k, v]) => [k, MIGRATE[v] || v]));
+  return c;
 }
 function saveCfg(c) { fs.writeFileSync(CFG_FILE, JSON.stringify(c, null, 2), { mode: 0o600 }); }
 const mask = k => k.length > 10 ? k.slice(0, 4) + "…" + k.slice(-4) : "••••";
@@ -87,14 +96,14 @@ async function runTest(cfg) {
   const ping = [{ role: "user", text: "Reply with the single word: ok" }];
   const out = { keys: [], openrouter: null, agents: [] };
   const goodKeys = [];
-  const defModel = parseSpec(cfg.defaultModel)[0] === "gemini" ? parseSpec(cfg.defaultModel)[1] : "gemini-2.5-flash";
+  const defModel = parseSpec(cfg.defaultModel)[0] === "gemini" ? parseSpec(cfg.defaultModel)[1] : parseSpec(DEFAULT_MODEL)[1];
   await Promise.all(cfg.geminiKeys.map(async (k, i) => {
-    try { await callGemini(k, defModel, "", ping, false); out.keys[i] = { index: i + 1, key: mask(k), ok: true, message: "شغال" }; goodKeys[i] = k; }
-    catch (e) { out.keys[i] = { index: i + 1, key: mask(k), ok: false, status: e.status, message: explain(e) }; }
+    try { await callGemini(k, defModel, "", ping, false); out.keys[i] = { index: i + 1, key: mask(k), model: defModel, ok: true, message: "شغال" }; goodKeys[i] = k; }
+    catch (e) { out.keys[i] = { index: i + 1, key: mask(k), model: defModel, ok: false, status: e.status, message: explain(e) }; }
   }));
   const good = goodKeys.filter(Boolean);
   if (cfg.openrouterKey) {
-    const spec = Object.values({ ...cfg.models }).concat(cfg.defaultModel).find(s => s.startsWith("openrouter:")) || "openrouter:google/gemini-2.5-flash";
+    const spec = Object.values({ ...cfg.models }).concat(cfg.defaultModel).find(s => s.startsWith("openrouter:")) || "openrouter:google/gemini-4-hydrogen";
     try { await callOpenRouter(cfg.openrouterKey, parseSpec(spec)[1], "", ping, false); out.openrouter = { ok: true, message: "شغال" }; }
     catch (e) { out.openrouter = { ok: false, status: e.status, message: explain(e) }; }
   }
@@ -142,6 +151,23 @@ http.createServer(async (req, res) => {
         return send(res, 200, publicCfg(cfg));
       }
       if (url.pathname === "/api/test" && req.method === "POST") { const t = await runTest(cfg); t.at = Date.now(); lastTest = { ok: t.allOk, hash: cfgHash(cfg) }; return send(res, 200, t); }
+      if (url.pathname === "/api/models" && req.method === "GET") {
+        const out = { gemini: [], openrouter: [], errors: [] };
+        for (const k of cfg.geminiKeys) {
+          try {
+            const r = await fetch(`${GEMINI_BASE}/v1beta/models?pageSize=200`, { headers: { "x-goog-api-key": k } });
+            const j = await r.json();
+            if (!r.ok) throw new ApiError(r.status, j.error?.message || r.statusText);
+            out.gemini = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes("generateContent") && /^models\/gemini-/.test(m.name) && !/tts|image|live|audio|embed|transcribe|omni|computer-use/.test(m.name)).map(m => "gemini:" + m.name.replace("models/", ""));
+            break;
+          } catch (e) { out.errors.push("Gemini: " + explain(e)); }
+        }
+        try {
+          const r = await fetch(`${OPENROUTER_BASE}/v1/models`); const j = await r.json();
+          out.openrouter = (j.data || []).map(m => m.id).filter(id => !id.includes(":") && /^(anthropic|openai|google|deepseek|x-ai|meta-llama|qwen|mistralai)\//.test(id)).slice(0, 80).map(id => "openrouter:" + id);
+        } catch (e) { out.errors.push("OpenRouter: " + e.message); }
+        return send(res, 200, out);
+      }
       if (url.pathname === "/api/state") return send(res, 200, { tested: !!(lastTest && lastTest.ok && lastTest.hash === cfgHash(cfg)) });
       if (url.pathname === "/api/run" && req.method === "POST") {
         if (!(lastTest && lastTest.ok && lastTest.hash === cfgHash(cfg))) return send(res, 409, { error: "اعمل اختبار الاتصال الأول وخليه ينجح لكل الوكلاء" });

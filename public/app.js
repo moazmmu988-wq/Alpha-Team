@@ -21,7 +21,7 @@ function updateStatus() {
 function buildSettings() {
   $("#savedKeys").innerHTML = cfg.geminiKeys.map((k, i) => `<label class="row"><span dir="ltr">${i + 1}. ${esc(k)}</span><span><input type="checkbox" class="keep" value="${i + 1}" checked style="width:auto"> إبقاء</span></label>`).join("") || '<div class="hint">مفيش مفاتيح محفوظة</div>';
   $("#orSaved").textContent = cfg.openrouterSet ? `محفوظ: ${cfg.openrouterMasked} (سيبه فاضي عشان يفضل زي ما هو)` : "";
-  const all = cfg.modelChoices;
+  const all = [...new Set([...cfg.modelChoices, ...(window.liveModels || [])])];
   $("#defModel").innerHTML = all.map(m => `<option>${m}</option>`).join(""); $("#defModel").value = cfg.defaultModel;
   $("#modelList").innerHTML = "";
   cfg.agents.forEach(a => {
@@ -48,7 +48,7 @@ async function test() {
   const t = await api("/api/test", {});
   let h = "";
   if (!t.keys.length) h += '<div class="t bad">❌ مفيش مفتاح چيمناي متسجل</div>';
-  t.keys.forEach(k => h += `<div class="t ${k.ok ? "ok" : "bad"}">${k.ok ? "✅" : "❌"} مفتاح چيمناي #${k.index} <span dir="ltr">${esc(k.key)}</span> — ${esc(k.message)}</div>`);
+  t.keys.forEach(k => h += `<div class="t ${k.ok ? "ok" : "bad"}">${k.ok ? "✅" : "❌"} مفتاح چيمناي #${k.index} <span dir="ltr">${esc(k.key)}</span> · موديل الاختبار: <span dir="ltr">${esc(k.model || "")}</span> — ${esc(k.message)}</div>`);
   if (t.openrouter) h += `<div class="t ${t.openrouter.ok ? "ok" : "bad"}">${t.openrouter.ok ? "✅" : "❌"} OpenRouter — ${esc(t.openrouter.message)}</div>`;
   t.agents.forEach(a => h += `<div class="t ${a.ok ? "ok" : "bad"}">${a.ok ? "✅" : "❌"} ${esc(a.name)} (${esc(a.role)}) · <span dir="ltr">${esc(a.model)}</span> — ${esc(a.message)}</div>`);
   const bad = t.agents.filter(a => !a.ok);
@@ -99,6 +99,7 @@ $("#settingsBtn").onclick = () => { buildSettings(); $("#settings").showModal();
 $("#closeSettings").onclick = () => $("#settings").close();
 $("#saveBtn").onclick = async () => { await save(); $("#testOut").innerHTML = '<div class="banner bad">اتحفظ. لسه لازم تختبر الاتصال قبل ما تبدأ.</div>'; };
 $("#testBtn").onclick = test;
+$("#modelsBtn").onclick = async () => { $("#modelsOut").textContent = "بيجيب القائمة من جوجل…"; const m = await api("/api/models"); window.liveModels = [...m.gemini, ...m.openrouter]; const keepOr = $("#orKey").value, keepNew = $("#newKeys").value; buildSettings(); $("#orKey").value = keepOr; $("#newKeys").value = keepNew; $("#modelsOut").textContent = `اتجابت ${m.gemini.length} موديل چيمناي و${m.openrouter.length} من OpenRouter.` + (m.errors.length ? " أخطاء: " + m.errors.join(" | ") : ""); };
 loadCfg();
 // deep links: /#settings opens the settings screen, /#settings-test also runs the connection test
 if (location.hash.startsWith("#settings")) loadCfg().then(() => { buildSettings(); $("#settings").showModal(); if (location.hash === "#settings-test") test(); });
